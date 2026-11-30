@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 from .search import Desk, Filters, Room
 
 DURATIONS = (60, 120, 180, 240)
+STARTS = tuple(range(8 * 60, 19 * 60, 60))
 
 
 def _percent(part: int, total: int) -> float | None:
@@ -26,6 +27,7 @@ class LibraryStatistics:
     available_minutes: int
     total_minutes: int
     issues: tuple[str, ...] = ()
+    windows: tuple[tuple[tuple[int, int], ...], ...] = ()
 
     @property
     def unknown_seats(self) -> int:
@@ -39,6 +41,10 @@ class LibraryStatistics:
         return _percent(
             self.duration_seats[DURATIONS.index(minutes)], self.analyzed_seats
         )
+
+    def window_percent(self, start: int, minutes: int) -> float | None:
+        available, known = self.windows[DURATIONS.index(minutes)][STARTS.index(start)]
+        return _percent(available, known)
 
 
 @dataclass(frozen=True)
@@ -196,6 +202,7 @@ def summarize_libraries(
         names.items(), key=lambda item: (item[1].casefold(), item[0])
     ):
         counts = [0, 0, 0, 0]
+        windows = [[[0, 0] for _ in STARTS] for _ in DURATIONS]
         analyzed = longest = available = total = 0
         for identity, resource in resources[library_id].items():
             try:
@@ -206,6 +213,39 @@ def summarize_libraries(
             except (ValueError, KeyError) as exc:
                 issues[library_id].append(f"Desk {identity}: {exc}")
                 continue
+            slots = {_minute(slot.hour): slot for slot in desk.hours}
+            covering_starts = {}
+            for slot_start, slot in slots.items():
+                for start in STARTS:
+                    if slot_start <= start < slot_start + slot.granularity:
+                        covering_starts[start] = slot_start
+            eligible = not (
+                (desk.min_places is not None and desk.min_places > 1)
+                or (desk.max_places is not None and desk.max_places < 1)
+            )
+            for duration_index, minutes in enumerate(DURATIONS):
+                for start_index, start in enumerate(STARTS):
+                    end = start + minutes
+                    cursor = covering_starts.get(start, start)
+                    free = (
+                        cursor == start
+                        and eligible
+                        and minutes in filters.durations
+                        and _valid_window(day, desk.site_timezone, start, minutes)
+                    )
+                    while cursor < end and cursor in slots:
+                        slot = slots[cursor]
+                        free = (
+                            free
+                            and slot.state == "available"
+                            and slot.places_bookable > 0
+                        )
+                        cursor += slot.granularity
+                    if cursor >= end:
+                        windows[duration_index][start_index][1] += 1
+                        windows[duration_index][start_index][0] += (
+                            free and cursor == end
+                        )
             analyzed += 1
             longest = max(longest, max(possible, default=0))
             available += free_minutes
@@ -223,6 +263,7 @@ def summarize_libraries(
                 available,
                 total,
                 tuple(issues[library_id]),
+                tuple(tuple(tuple(cell) for cell in row) for row in windows),
             )
         )
     return DayOverview(tuple(libraries))

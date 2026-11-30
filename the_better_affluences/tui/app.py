@@ -797,6 +797,7 @@ class SearchApp(App):
         self.last_parameters = None
         self.result_key = None
         self.result_sort_count = False
+        self.overview_duration = 240
         self.pending_navigation = None
         self.generation = 0
         self.rerun = False
@@ -1091,6 +1092,8 @@ class SearchApp(App):
                 "Each stay must meet the minimum and the library's booking rules.\n"
                 "Room hops require verified room IDs. City travel is estimated.\n\n"
                 "OVERVIEW\n1-4h: desks with an allowed continuous window at any start.\n"
+                "Hourly cells: 1-4 choose duration; left/right scroll.\n"
+                "Black 0%, red above 0%, green 100%; ? means unknown.\n"
                 "Free seat-time: available / all reported time, including closed blocks.\n\n"
                 "RESULTS\nArrows or j/k move / Enter details / / filter / s sort\n"
                 "e or Esc edit / F2 date / Ctrl+R refresh / F4 failures\n\n"

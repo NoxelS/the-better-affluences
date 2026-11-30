@@ -38,6 +38,11 @@ def test_day_overview_is_to_the_right_and_does_not_change_with_query_or_make_req
             assert len(service.calls) == 1
             await pilot.press("f6")
             assert app.focused.id == "overview-table"
+            table = app.screen.query_one("#overview-table", DataTable)
+            await pilot.press("right", "right")
+            await pilot.pause()
+            if table.max_scroll_x:
+                assert table.scroll_x > 0
             await pilot.press("enter")
             await pilot.pause()
             assert "1/1" in str(app.screen.query_one("#detail-text", Static).render())
@@ -136,3 +141,42 @@ def test_overview_stays_keyboard_accessible_after_narrow_resize_and_back():
             )
 
     asyncio.run(scenario())
+
+
+def test_hourly_overview_changes_duration_only_when_table_is_focused():
+    async def scenario():
+        service = Service()
+        app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(app, pilot)
+            await pilot.press("enter")
+            await settle(app, pilot)
+            table = app.screen.query_one("#overview-table", DataTable)
+            assert [str(column.label) for column in table.columns.values()][1:] == [
+                f"{hour:02}" for hour in range(8, 19)
+            ]
+            assert "4h" in str(
+                app.screen.query_one("#overview-summary", Static).render()
+            )
+            await pilot.press("f6", "1")
+            assert "1h" in str(
+                app.screen.query_one("#overview-summary", Static).render()
+            )
+            assert len(service.calls) == 1
+            assert str(table.get_row_at(0)[2]) != "?"
+            await pilot.press("4")
+            assert "4h" in str(
+                app.screen.query_one("#overview-summary", Static).render()
+            )
+
+    asyncio.run(scenario())
+
+
+def test_window_colors_distinguish_zero_partial_full_and_unknown():
+    from the_better_affluences.tui.overview import window_box
+
+    assert window_box(0).style == "#000000 on #D7E0EA"
+    assert window_box(0.01).style.startswith("#ff0000")
+    assert window_box(50).style.startswith("#7f8000")
+    assert window_box(100).style.startswith("#00ff00")
+    assert str(window_box(None)) == "?"

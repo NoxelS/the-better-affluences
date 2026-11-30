@@ -38,6 +38,26 @@ For example, four desks whose longest allowed windows are 4h, 2h, 1h and 0h
 produce 75%, 50%, 25% and 25% for 1–4h. A desk with two separated one-hour
 windows qualifies for 1h but does not qualify for 2h.
 
+## Hourly booking windows
+
+The table has a column for each start from 08:00 through 18:00 inclusive.
+Each cell represents the percentage of desks that can be booked continuously
+for the selected duration at that start; a 4h window starting at 18:00 ends at
+22:00. With the overview focused, keys 1–4 select 1h–4h (initially 4h), and
+left/right scroll the columns. This selection is independent of the search form.
+The selected duration persists when returning to the form or changing dates.
+
+A black square means 0%, red means above 0%, and a red-to-green gradient ends
+at green for 100%. A question mark means no desk has known coverage for the
+whole window. Each cell divides bookable desks by desks with complete reported
+coverage for that window; desks with missing blocks are excluded for that
+cell. An interval whose coverage is known but does not align with slot
+boundaries is not bookable. Missing room types and malformed desks still cause
+the existing partial-data warning.
+
+The snapshot precomputes all 44 start/duration combinations, and changing the
+selection or library scope uses cached results without additional requests.
+
 ## Overall percentage and missing data
 
 The panel totals available minutes and reported minutes across the visible

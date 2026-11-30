@@ -220,3 +220,24 @@ def test_missing_room_and_conflicting_resource_records_are_visible_as_partial():
     assert library.seats == 1
     assert library.unknown_seats == 1
     assert library.seat_time_percent is None
+
+
+def test_hourly_windows_count_only_fully_known_bookable_desks():
+    missing = seat(3, [True] * 8)
+    missing.hours = missing.hours[:2]
+    (library,) = overview(
+        [seat(1, [True] * 8), seat(2, [False] * 8), missing]
+    ).libraries
+    assert library.window_percent(9 * 60, 240) == 50
+    assert library.window_percent(9 * 60, 60) == 100 * 2 / 3
+    assert library.window_percent(8 * 60, 60) is None
+    assert library.window_percent(9 * 60, 180) == 50
+    (restricted,) = overview([seat(1, [True] * 8)], durations=(60,)).libraries
+    assert restricted.window_percent(9 * 60, 120) == 0
+
+
+def test_hourly_window_with_known_but_unaligned_slot_is_not_unknown():
+    (library,) = overview([seat(1, [True], granularity=120)]).libraries
+    assert library.window_percent(9 * 60, 60) == 0
+    assert library.window_percent(10 * 60, 60) == 0
+    assert library.window_percent(9 * 60, 120) == 100

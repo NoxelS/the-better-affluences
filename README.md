@@ -24,9 +24,13 @@ uv run the-better-affluences --data-dir .data --concurrency 8
 ```
 
 Startup displays the banner for at least one second while loading library data.
-Choose today through six days ahead, or enter a custom `YYYY-MM-DD` date. The
-default is today before 22:00 Europe/Rome and tomorrow thereafter. Enter loads
-whole-day availability; then specify start time, duration and optional libraries.
+Enter an email address and date, then press **Search rooms** to continue. The address is
+saved in `.data/settings.sqlite3` (or the selected data directory) until replaced
+or the file is deleted, and is prefilled on later launches. If loading is still
+in progress, startup waits for it to finish. The email is not used by searches.
+The default date is today before 22:00 Europe/Rome and tomorrow thereafter.
+Startup loads whole-day availability; then specify start time, duration and optional
+libraries. F2 opens date selection to change the date.
 Searches, result filtering and sorting use parsed in-memory data without HTTP.
 
 The footer shows the current shortcuts. Arrows or `j`/`k` navigate lists;

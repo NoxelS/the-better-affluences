@@ -358,3 +358,15 @@ check. Keep credentials, generated screenshots/reports and `.data/` out of commi
 - Screen lifecycle and navigation: https://textual.textualize.io/guide/screens/
 - DataTable and batch row insertion: https://textual.textualize.io/widgets/data_table/
 - Headless testing with run_test/Pilot: https://textual.textualize.io/guide/testing/
+
+## Startup email
+
+Startup loads a saved email from `settings.sqlite3` in the selected data directory,
+separate from refreshable snapshots and the request cache. The user must submit a
+valid address with Search rooms; it is saved before continuing. Static loading and
+the minimum banner delay must also finish, in either order. Loading failures retain
+the retry and saved-snapshot options. The address is not used by room searches.
+
+Startup also accepts the date as `YYYY-MM-DD` using the existing Europe/Rome
+validation and default-date policy. Search rooms loads availability for that date
+after static data and the banner delay finish. F2 still changes the date later.

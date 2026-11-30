@@ -30,8 +30,6 @@ def test_hopping_controls_search_timeline_and_preserved_draft(size):
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=size) as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             screen = app.screen
             assert (
                 screen.query_one("#submit-search").region.bottom
@@ -89,8 +87,6 @@ def test_invalid_hopping_input_stays_in_form_with_explanation():
         app = SearchApp(service=HoppingService(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             app.screen.query_one("#max-wait-library", Input).value = "-1"
             await pilot.press("f5")
             await settle(app, pilot)
@@ -124,8 +120,6 @@ def test_results_include_hopping_and_select_zero_hops_first_on_every_search():
         service = MixedService()
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(80, 24)) as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             app.screen.query_one("#start", Input).value = "12:00"
             app.screen.query_one("#duration", Select).value = 240

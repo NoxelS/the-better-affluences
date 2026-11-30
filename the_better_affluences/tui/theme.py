@@ -17,9 +17,16 @@ Button { min-width: 12; margin-right: 1; }
 .error { height: auto; color: #F07178; margin-top: 1; }
 .actions { height: 3; margin-top: 1; }
 .loading-body { align: center middle; height: 1fr; }
-#banner { width: auto; height: auto; max-width: 100%; }
+.boot-centered { width: 100%; height: auto; align: center middle; }
+#banner { width: 100%; height: auto; text-align: center; }
 #load-status, #boot-status { height: 2; width: 100%; text-align: center; color: #56D4DD; }
 LoadingIndicator { height: 1; max-width: 24; }
+#email { width: 48; max-width: 90%; text-align: center; }
+#startup-date { width: 24; text-align: center; }
+#startup-date-label, BootScreen #date-error { width: 100%; text-align: center; }
+#start-rooms { margin: 1 0 0 0; }
+#email-error { width: 100%; text-align: center; }
+#email-error:empty { display: none; }
 #boot-error, #load-error { width: 100%; text-align: center; }
 #boot-actions, #load-actions { align: center middle; height: 3; }
 #days { height: 9; margin-bottom: 1; }

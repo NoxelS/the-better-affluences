@@ -1,6 +1,7 @@
 """Background loading and parsed local snapshots for the search interface."""
 
 import asyncio
+import sqlite3
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -106,6 +107,28 @@ class SearchService:
         self.concurrency = concurrency
         self.days = OrderedDict()
         self.routing = RoutingRules.load(self.data_dir / "search-routing.json")
+
+    def _settings(self, email=None):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.data_dir / "settings.sqlite3") as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            if email is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES (?, ?)", ("email", email)
+                )
+                return None
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = ?", ("email",)
+            ).fetchone()
+            return row[0] if row else ""
+
+    async def load_email(self):
+        return await asyncio.to_thread(self._settings)
+
+    async def save_email(self, email):
+        await asyncio.to_thread(self._settings, email)
 
     def _client(self, force=False):
         return AsyncAffluencesClient(

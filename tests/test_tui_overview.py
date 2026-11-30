@@ -18,8 +18,6 @@ def test_day_overview_is_to_the_right_and_does_not_change_with_query_or_make_req
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=size) as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             panel = app.screen.query_one("#search-overview")
             form = app.screen.query_one("#search-form")
             assert panel.region.x >= form.region.right
@@ -74,8 +72,6 @@ def test_library_selection_scopes_totals_without_refetching():
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             assert app.screen.query_one("#overview-table", DataTable).row_count == 2
             assert "50.0%" in str(
                 app.screen.query_one("#overview-summary", Static).render()
@@ -105,8 +101,6 @@ def test_unsupported_seats_are_marked_unknown_instead_of_closed():
         app = SearchApp(service=Unsupported(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             summary = str(app.screen.query_one("#overview-summary", Static).render())
             assert "Partial" in summary
             await pilot.press("f6", "enter")
@@ -122,8 +116,6 @@ def test_overview_stays_keyboard_accessible_after_narrow_resize_and_back():
     async def scenario():
         app = SearchApp(service=Service(), clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(80, 24)) as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             await pilot.resize_terminal(60, 20)
             await pilot.pause()
@@ -148,8 +140,6 @@ def test_hourly_overview_changes_duration_only_when_table_is_focused():
         service = Service()
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(120, 40)) as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             table = app.screen.query_one("#overview-table", DataTable)
             assert [str(column.label) for column in table.columns.values()][1:] == [

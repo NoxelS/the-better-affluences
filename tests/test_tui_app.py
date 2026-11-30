@@ -31,6 +31,12 @@ class Service:
         self.calls = []
         self.fail = False
 
+    async def load_email(self):
+        return "person@example.org"
+
+    async def save_email(self, value):
+        self.email = value
+
     async def load_static(self, progress):
         progress("Libraries 1/1")
         return [room()]
@@ -59,6 +65,14 @@ async def settle(app, pilot):
     await pilot.pause()
     await app.workers.wait_for_complete()
     await pilot.pause()
+    if (
+        isinstance(app.screen, BootScreen)
+        and app.boot_ready
+        and not app.start_requested
+    ):
+        await pilot.click("#start-rooms")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
 
 
 @pytest.mark.parametrize("first", ["fetch", "hold"])
@@ -82,7 +96,7 @@ def test_boot_requires_both_fetch_and_minimum_display_time(first):
             fetch.set()
             hold.set()
             await settle(app, pilot)
-            assert isinstance(app.screen, DateScreen)
+            assert isinstance(app.screen, SearchScreen)
 
     asyncio.run(scenario())
 
@@ -92,8 +106,6 @@ def test_keyboard_flow_search_details_and_back_preserve_draft_without_requests()
         service = Service()
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(80, 24)) as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             assert isinstance(app.screen, SearchScreen)
             assert app.focused.id == "start"
@@ -124,6 +136,7 @@ def test_custom_date_rejects_bad_input_then_confirms_and_allows_normal_typing():
         app = SearchApp(service=Service(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
+            await pilot.press("f2")
             await pilot.press("d")
             assert app.focused.id == "custom-date"
             await pilot.press("q", "j", "k", "s", "e", "/")
@@ -148,8 +161,6 @@ def test_availability_error_has_retry_and_does_not_masquerade_as_empty_results()
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             assert isinstance(app.screen, AvailabilityScreen)
             assert "Bad response" in str(
                 app.screen.query_one("#load-error", Static).render()
@@ -167,8 +178,6 @@ def test_results_filter_and_refresh_are_keyboard_accessible():
         service = Service()
         app = SearchApp(service=service, clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(120, 40)) as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             app.screen.query_one("#start", Input).value = "09:00"
             app.screen.query_one("#duration", Select).value = 60
@@ -205,8 +214,8 @@ def test_cancelled_date_cannot_navigate_after_a_late_completion():
 
         app = SearchApp(service=Slow(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.click("#start-rooms")
             await asyncio.wait_for(entered.wait(), 2)
             await pilot.press("escape")
             assert isinstance(app.screen, DateScreen)
@@ -230,8 +239,8 @@ def test_help_can_remain_open_while_loading_completes():
 
         app = SearchApp(service=Slow(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
+            await pilot.pause()
+            await pilot.click("#start-rooms")
             await entered.wait()
             await pilot.press("f1")
             release.set()
@@ -253,8 +262,6 @@ def test_library_picker_retains_selection_when_filtered():
         app = SearchApp(service=Service(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             await pilot.press("f3")
             await pilot.pause()
             selection = app.screen.query_one(SelectionList)
@@ -273,6 +280,7 @@ def test_custom_date_remains_selected_after_returning_to_dates():
         app = SearchApp(service=Service(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
             await settle(app, pilot)
+            await pilot.press("f2")
             await pilot.press("d")
             app.screen.query_one(Input).value = "2099-12-10"
             await pilot.press("enter")
@@ -292,8 +300,6 @@ def test_search_action_fits_a_standard_terminal_without_scrolling():
         app = SearchApp(service=Service(), clock=clock, startup_wait=no_hold)
         async with app.run_test(size=(80, 24)) as pilot:
             await settle(app, pilot)
-            await pilot.press("enter")
-            await settle(app, pilot)
             action = app.screen.query_one("#submit-search")
             assert action.region.bottom <= app.screen.query_one("Footer").region.y
 
@@ -308,6 +314,7 @@ def test_date_choices_roll_forward_at_rome_midnight():
         )
         async with app.run_test() as pilot:
             await settle(app, pilot)
+            await pilot.press("f2")
             current[0] += timedelta(minutes=2)
             app.screen.refresh_status()
             assert app.screen.choices[0] == date(2099, 12, 2)
@@ -323,8 +330,6 @@ def test_empty_day_explains_why_search_is_unavailable():
 
         app = SearchApp(service=Empty(), clock=clock, startup_wait=no_hold)
         async with app.run_test() as pilot:
-            await settle(app, pilot)
-            await pilot.press("enter")
             await settle(app, pilot)
             assert app.screen.query_one("#submit-search").disabled
             assert "No supported durations" in str(

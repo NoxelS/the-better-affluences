@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from .search import Desk, Filters, Room
 
 DURATIONS = (60, 120, 180, 240)
-STARTS = tuple(range(8 * 60, 19 * 60, 60))
+STARTS = tuple(range(9 * 60, 22 * 60, 60))
 
 
 def _percent(part: int, total: int) -> float | None:

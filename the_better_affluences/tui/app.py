@@ -86,9 +86,23 @@ class BootScreen(Page):
     def compose(self) -> ComposeResult:
         yield self.header("STARTUP")
         with Vertical(classes="loading-body"):
-            yield Static(banner(self.app.size.width, self.app.size.height), id="banner")
+            yield Static(
+                banner(self.app.size.width, self.app.size.height - 13), id="banner"
+            )
             yield Static("Loading library data", id="boot-status")
-            yield LoadingIndicator()
+            with Horizontal(classes="boot-centered"):
+                yield LoadingIndicator()
+            with Horizontal(classes="boot-centered"):
+                yield Input(placeholder="Email address", id="email", disabled=True)
+            yield Static("", id="email-error", classes="error", markup=False)
+            yield Static("Date (YYYY-MM-DD, Europe/Rome)", id="startup-date-label")
+            with Horizontal(classes="boot-centered"):
+                yield DateInput(
+                    value=self.app.selected_day.isoformat(), id="startup-date"
+                )
+            yield Static("", id="date-error", classes="error", markup=False)
+            with Horizontal(classes="boot-centered"):
+                yield Button("Search rooms", id="start-rooms", disabled=True)
             yield Static("", id="boot-error", classes="error", markup=False)
             with Horizontal(id="boot-actions"):
                 yield Button("Retry", id="retry-boot")
@@ -98,12 +112,18 @@ class BootScreen(Page):
     def on_mount(self):
         self.query_one("#boot-actions").display = False
         self.call_after_refresh(self.app.start_boot)
+        self.app.load_startup_email()
 
     def on_resize(self):
         if self.is_mounted:
             self.query_one("#banner", Static).update(
-                banner(self.app.size.width, self.app.size.height)
+                banner(self.app.size.width, self.app.size.height - 13)
             )
+
+    @on(Button.Pressed, "#start-rooms")
+    @on(Input.Submitted, "#email")
+    def start_rooms(self):
+        self.app.submit_startup_email()
 
     @on(Button.Pressed, "#retry-boot")
     def retry(self):
@@ -781,6 +801,9 @@ class SearchApp(App):
         )
         self.selected_day = default_date(clock())
         self.rooms = []
+        self.boot_ready = False
+        self.start_requested = False
+        self.email = ""
         self.day_data = None
         self.start_text = ""
         self.duration = 0
@@ -833,8 +856,81 @@ class SearchApp(App):
         screen.query_one(LoadingIndicator).display = False
         screen.query_one(f"#retry-{prefix}", Button).focus()
 
+    @work(exclusive=True, group="email-load")
+    async def load_startup_email(self):
+        screen = self.page()
+        try:
+            email = await self.service.load_email()
+        except (OSError, sqlite3.Error) as exc:
+            email = ""
+            screen.query_one("#email-error", Static).update(
+                f"Could not load email: {exc}"
+            )
+        field = screen.query_one("#email", Input)
+        field.value = email
+        field.disabled = False
+        screen.query_one("#start-rooms", Button).disabled = False
+        field.focus()
+
+    @work(exclusive=True, group="email-save")
+    async def submit_startup_email(self):
+        screen = self.page()
+        field = screen.query_one("#email", Input)
+        email = field.value.strip()
+        error = screen.query_one("#email-error", Static)
+        if not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email):
+            error.update("Enter a valid email address")
+            field.focus()
+            return
+        date_field = screen.query_one("#startup-date", Input)
+        try:
+            day = custom_date(date_field.value, self.clock())
+        except ValueError as exc:
+            screen.query_one("#date-error", Static).update(str(exc))
+            date_field.focus()
+            return
+        screen.query_one("#date-error", Static).update("")
+        button = screen.query_one("#start-rooms", Button)
+        field.disabled = button.disabled = True
+        try:
+            await self.service.save_email(email)
+        except (OSError, sqlite3.Error) as exc:
+            error.update(f"Could not save email: {exc}")
+            field.disabled = button.disabled = False
+            field.focus()
+            return
+        error.update("")
+        self.email = email
+        self.selected_day = day
+        date_field.disabled = True
+        self.start_requested = True
+        if not self.boot_ready:
+            screen.query_one("#boot-status", Static).update("Waiting for library data")
+        self.continue_boot(screen, self.generation)
+
+    def continue_boot(self, screen, generation):
+        if not (self.boot_ready and self.start_requested):
+            return
+
+        def ready():
+            try:
+                custom_date(self.selected_day.isoformat(), self.clock())
+            except ValueError as exc:
+                self.start_requested = False
+                screen.query_one("#date-error", Static).update(str(exc))
+                screen.query_one("#email", Input).disabled = False
+                date_field = screen.query_one("#startup-date", Input)
+                date_field.disabled = False
+                screen.query_one("#start-rooms", Button).disabled = False
+                date_field.focus()
+                return
+            self.choose_day(self.selected_day)
+
+        self.when_visible(screen, generation, ready)
+
     def start_boot(self, saved=False):
         self.generation += 1
+        self.boot_ready = False
         self.boot(saved, self.generation)
 
     @work(exclusive=True, group="boot", exit_on_error=True)
@@ -868,12 +964,12 @@ class SearchApp(App):
             )
             rooms, _ = await _gather([fetch, self.startup_wait()])
 
-            def ready():
+            if generation == self.generation and screen in self.screen_stack:
                 self.rooms = rooms
-                self.selected_day = default_date(self.clock())
-                self.switch_screen(DateScreen())
-
-            self.when_visible(screen, generation, ready)
+                self.boot_ready = True
+                indicator.display = False
+                screen.query_one("#boot-status", Static).update("Library data ready")
+                self.continue_boot(screen, generation)
         except (httpx.HTTPError, OSError, sqlite3.Error, ValueError, KeyError) as exc:
             message = str(exc)
             self.when_visible(

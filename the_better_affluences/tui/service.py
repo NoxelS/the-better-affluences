@@ -3,7 +3,7 @@
 import asyncio
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from functools import cached_property
 from pathlib import Path
@@ -12,6 +12,7 @@ from ..core.api.async_client import AsyncAffluencesClient
 from ..core.availability_data import AvailabilitySnapshot, fetch_day
 from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
 from ..core.search import Desk, Filters, Room, load_rooms, search_rooms
+from ..core.search_config import RoutingRules
 from ..core.static_data import PLAYLIST_ID, STUDY_ROOM_IMAGE, save_records
 from ..core.statistics import summarize_libraries
 
@@ -23,6 +24,7 @@ class DayData:
     records: dict[tuple[str, int], tuple[Filters, list[Desk]]]
     fetched_at: datetime
     expires_at: float
+    routing: RoutingRules = field(default_factory=RoutingRules)
 
     @cached_property
     def overview(self):
@@ -43,6 +45,15 @@ class DayData:
             }
         )
 
+    @property
+    def search_durations(self):
+        """Elapsed windows may be longer than any individual booking."""
+        return (
+            sorted(set(self.durations) | set(range(15, 1440, 15)))
+            if self.durations
+            else []
+        )
+
     def _record(self, site_id, type_id, day):
         if day != self.day.isoformat():
             raise ValueError("Requested date differs from the loaded snapshot")
@@ -61,7 +72,7 @@ class DayData:
             if not libraries or str(room.library.id) in libraries
         ]
         # Pydantic model_validate returns existing instances without reparsing.
-        return search_rooms(self, rooms, parameters)
+        return search_rooms(self, rooms, parameters, routing=self.routing)
 
 
 class _RawDay:
@@ -94,6 +105,7 @@ class SearchService:
         self.transport = transport
         self.concurrency = concurrency
         self.days = OrderedDict()
+        self.routing = RoutingRules.load(self.data_dir / "search-routing.json")
 
     def _client(self, force=False):
         return AsyncAffluencesClient(
@@ -188,7 +200,9 @@ class SearchService:
                 progress(f"Room types {len(records)}/{len(rooms)}")
 
             await _gather(fetch(room) for room in rooms)
-            data = DayData(day, rooms, records, client.fetched_at, client.expires_at)
+            data = DayData(
+                day, rooms, records, client.fetched_at, client.expires_at, self.routing
+            )
         progress("Saving daily snapshot")
         await asyncio.to_thread(
             fetch_day, _RawDay(data), rooms, day, self.data_dir / "availability.sqlite3"
@@ -226,6 +240,7 @@ class SearchService:
                     records,
                     datetime.fromisoformat(row[0]).astimezone(UTC),
                     0,
+                    self.routing,
                 )
             finally:
                 snapshot.close()

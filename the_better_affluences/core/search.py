@@ -5,22 +5,32 @@ import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import Field, ValidationError, field_validator, model_validator
 
 from .models import APIModel, Library, ReservationType
+from .search_config import RoutingRules
 from .static_data import DEFAULT_DATABASE
 
 logger = logging.getLogger(__name__)
+
+HoppingScope = Literal["off", "room-only", "library-only", "city-hopping"]
 
 
 class SearchParameters(APIModel):
     start: datetime
     duration: int = Field(gt=0)
     people: int = Field(default=1, gt=0)
+    hopping_scope: HoppingScope = "city-hopping"
+    max_hops: int = Field(default=1, ge=0)
+    min_stay_duration: int | None = Field(default=None, gt=0)
+    max_wait_room: int = Field(default=0, ge=0)
+    max_wait_library: int = Field(default=30, ge=0)
+    max_wait_city: int = Field(default=30, ge=0)
+    max_results: int = Field(default=100, gt=0, le=1000)
 
     @field_validator("start")
     @classmethod
@@ -37,6 +47,10 @@ class SearchParameters(APIModel):
             raise NotImplementedError("Not implemented")
         if self.start <= datetime.now(UTC):
             raise ValueError("Start must be in the future")
+        if self.min_stay_duration is None:
+            self.min_stay_duration = min(60, self.duration)
+        if self.min_stay_duration > self.duration:
+            raise ValueError("Minimum stay cannot exceed the requested duration")
         return self
 
 
@@ -75,6 +89,27 @@ class Match(APIModel):
     desks: list[Desk]
 
 
+class Transfer(APIModel):
+    start: datetime
+    end: datetime
+    scope: HoppingScope
+    gap_minutes: int
+    travel_minutes: int
+    travel_estimated: bool = False
+
+
+class Itinerary(APIModel):
+    start: datetime
+    end: datetime
+    stays: list[Match]
+    transfers: list[Transfer] = Field(default_factory=list)
+    hops: int
+    scope: HoppingScope
+    seated_minutes: int
+    gap_minutes: int
+    score: float
+
+
 class SearchFailure(APIModel):
     library_id: str
     resource_type: int
@@ -84,6 +119,8 @@ class SearchFailure(APIModel):
 class SearchResult(APIModel):
     matches: list[Match] = Field(default_factory=list)
     failures: list[SearchFailure] = Field(default_factory=list)
+    itineraries: list[Itinerary] = Field(default_factory=list)
+    limited: bool = False
 
 
 class SearchAPI(Protocol):
@@ -159,8 +196,12 @@ def search_rooms(
     parameters: SearchParameters,
     *,
     on_checked: Callable[[], None] | None = None,
+    routing: RoutingRules | None = None,
 ) -> SearchResult:
+    from .hopping import prepare_room, solve
+
     result = SearchResult()
+    catalogue = []
     for item in rooms:
         library_id = str(item.library.id)
         type_id = item.room.resource_type
@@ -177,7 +218,13 @@ def search_rooms(
                     library_id, type_id, start.date().isoformat()
                 )
             )
-            if parameters.duration in filters.durations:
+            minimum = parameters.min_stay_duration
+            hopping = parameters.hopping_scope != "off" and parameters.max_hops > 0
+            if any(
+                minimum <= duration <= parameters.duration
+                and (hopping or duration == parameters.duration)
+                for duration in filters.durations
+            ):
                 raw = client.availability(
                     library_id,
                     type_id,
@@ -186,15 +233,16 @@ def search_rooms(
                 if not isinstance(raw, list):
                     raise ValueError("Expected an array of desks")
                 desks = [Desk.model_validate(value) for value in raw]
-                matches = []
                 for desk in desks:
                     if desk.resource_type != type_id:
                         raise ValueError("Unexpected reservation type in response")
-                    desk_start, desk_end = interval(parameters, desk.site_timezone)
-                    if desk_start.date() != start.date():
-                        raise ValueError("Site and desk timezone dates disagree")
-                    if desk_matches(desk, desk_start, desk_end):
-                        matches.append(desk)
+                prepared = prepare_room(item, filters, desks, parameters, routing)
+                catalogue.extend(prepared)
+                matches = [
+                    entry.desk
+                    for entry in prepared
+                    if parameters.duration in entry.windows.get(0, ())
+                ]
                 if matches:
                     result.matches.append(
                         Match(
@@ -220,4 +268,5 @@ def search_rooms(
         finally:
             if on_checked is not None:
                 on_checked()
+    result.itineraries, result.limited = solve(catalogue, parameters, routing)
     return result

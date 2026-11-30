@@ -113,6 +113,7 @@ per-library debug logs. Logs and progress are written to standard error.
 ```sh
 uv run fetch_availability --date 2026-12-02
 uv run search_rooms --start "2026-12-02T09:00" --duration 120
+uv run search_rooms --start "2026-12-02T09:00" --duration 480 --max-hops 1 --min-stay-duration 90
 ```
 
 Run `fetch_static_data` first. The availability fetcher requests each stored room
@@ -128,7 +129,20 @@ Both scripts display progress. `search_rooms` reads only the availability
 snapshot and makes no network requests. Start times without an offset use
 Europe/Rome; duration is in minutes, and `--people` defaults to 1. Groups larger
 than 1, cross-midnight intervals, daylight-saving transitions, and static-slot
-rules remain unsupported. Output is JSON with `matches` and `failures`; logs and
+rules remain unsupported. Desk hopping is enabled by default, with one hop,
+a 60-minute minimum stay (shorter for short requests), and gap limits of
+0 minutes within a verified room and 30 minutes within a library or city.
+Search includes both single-desk and hopping plans, with zero-hop plans always
+ranked first. Hopping alternatives fill the remaining result slots.
+Use `--hopping-scope off` to require one desk, or select `room-only`,
+`library-only`, or `city-hopping`. Gaps reduce seated time within the fixed
+window. All limits are editable in the TUI, with scored routes and booking
+timelines. Strict room hops need verified room mappings; city walks are
+estimated unless overridden. See [desk-hopping search](docs/search-hopping.md)
+for parameters, local mappings, scoring and database performance checks.
+
+Output is JSON with scored `itineraries`, legacy single-desk `matches`,
+`limited`, and `failures`; logs and
 progress go to stderr. Exit status 2 means incomplete matching, 1 means an error.
 
 The fetcher accepts `--static-database PATH` and `--database PATH`; the search

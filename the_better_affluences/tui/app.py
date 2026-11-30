@@ -8,6 +8,7 @@ from datetime import datetime, time, timedelta
 from typing import ClassVar
 
 import httpx
+from pydantic import ValidationError
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
@@ -16,6 +17,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
 from textual.widgets import (
     Button,
+    Collapsible,
     DataTable,
     Footer,
     Input,
@@ -29,6 +31,7 @@ from textual.widgets.option_list import Option
 
 from ..core.search import SearchParameters, interval
 from .banner import banner
+from .itineraries import describe_itinerary, itinerary_key, route_label
 from .overview import OverviewPanel, describe_library
 from .service import SearchService, _gather
 from .state import (
@@ -324,29 +327,96 @@ class SearchScreen(Page):
                 id="search-layout",
                 classes="compact" if self.app.size.width < 80 else "",
             ):
-                with VerticalScroll(id="search-form"):
-                    yield Static("Start / HH:MM", classes="field-label")
-                    yield StartInput(
-                        value=self.app.start_text,
-                        placeholder="HH:MM",
-                        id="start",
-                        select_on_focus=True,
-                    )
-                    yield Static("Duration / 1 person", classes="field-label")
-                    durations = self.app.day_data.durations
-                    yield Select(
-                        [(f"{value} min", value) for value in durations]
-                        or [("No supported durations", 0)],
-                        value=self.app.duration,
-                        allow_blank=False,
-                        id="duration",
-                        disabled=not durations,
-                    )
-                    yield Static("", id="end-time", markup=False)
-                    yield Button(self.library_label(), id="libraries")
+                with Vertical(id="search-form"):
+                    with VerticalScroll(id="search-fields"):
+                        yield Static("01  YOUR SESSION", classes="section-title")
+                        with Horizontal(classes="field-row"):
+                            with Vertical(classes="field-cell"):
+                                yield Static("Start / HH:MM", classes="field-label")
+                                yield StartInput(
+                                    value=self.app.start_text,
+                                    placeholder="HH:MM",
+                                    id="start",
+                                    select_on_focus=True,
+                                )
+                            with Vertical(classes="field-cell"):
+                                yield Static("Window / min", classes="field-label")
+                                durations = self.app.day_data.search_durations
+                                yield Select(
+                                    [(f"{value} min", value) for value in durations]
+                                    or [("No supported durations", 0)],
+                                    value=self.app.duration,
+                                    allow_blank=False,
+                                    id="duration",
+                                    disabled=not durations,
+                                )
+                        yield Static("", id="end-time", markup=False)
+                        yield Static("02  DESK HOPPING", classes="section-title")
+                        yield Select(
+                            [
+                                ("Off / same desk", "off"),
+                                ("Up to same room", "room-only"),
+                                ("Up to same library", "library-only"),
+                                ("Up to same city", "city-hopping"),
+                            ],
+                            value=self.app.hopping_scope,
+                            allow_blank=False,
+                            id="hopping-scope",
+                        )
+                        with Horizontal(classes="field-row"):
+                            with Vertical(classes="field-cell"):
+                                yield Static("Max hops", classes="field-label")
+                                yield Input(
+                                    self.app.hopping_draft["max-hops"],
+                                    type="integer",
+                                    id="max-hops",
+                                )
+                            with Vertical(classes="field-cell"):
+                                yield Static("Min stay / min", classes="field-label")
+                                yield Input(
+                                    self.app.hopping_draft["min-stay"],
+                                    placeholder="60 (auto)",
+                                    type="integer",
+                                    id="min-stay",
+                                )
+                        yield Button(self.library_label(), id="libraries")
+                        with Collapsible(
+                            title="Gap budgets & results",
+                            collapsed=True,
+                            id="search-advanced",
+                        ):
+                            yield Static(
+                                "Maximum gap per hop / minutes", classes="field-label"
+                            )
+                            with Horizontal(classes="field-row"):
+                                for name, label in (
+                                    ("room", "Room"),
+                                    ("library", "Library"),
+                                    ("city", "City"),
+                                ):
+                                    with Vertical(classes="field-cell"):
+                                        yield Static(label, classes="field-label")
+                                        yield Input(
+                                            self.app.hopping_draft[f"max-wait-{name}"],
+                                            type="integer",
+                                            id=f"max-wait-{name}",
+                                        )
+                            yield Static(
+                                "Result limit / best plans", classes="field-label"
+                            )
+                            yield Input(
+                                self.app.hopping_draft["max-results"],
+                                type="integer",
+                                id="max-results",
+                            )
+                            yield Static(
+                                "Gaps include walking. Unmapped rooms use the library tier. "
+                                "City walks are estimates.",
+                                classes="form-hint",
+                            )
                     yield Static("", id="search-error", classes="error", markup=False)
                     yield Static("", id="search-status", markup=False)
-                    with Horizontal(classes="actions"):
+                    with Horizontal(classes="actions", id="search-actions"):
                         yield Button(
                             "Search / Enter", id="submit-search", variant="primary"
                         )
@@ -381,6 +451,7 @@ class SearchScreen(Page):
     def on_mount(self):
         self.query_one("#start", Input).focus()
         self.update_end()
+        self.update_hopping_controls()
         if not self.app.day_data.durations:
             self.query_one("#submit-search").disabled = True
             self.query_one("#search-status", Static).update(
@@ -406,13 +477,37 @@ class SearchScreen(Page):
             self.app.duration = event.value
             self.update_end()
 
+    @on(Select.Changed, "#hopping-scope")
+    def changed_scope(self, event):
+        if isinstance(event.value, str):
+            self.app.hopping_scope = event.value
+            self.update_hopping_controls()
+
+    def update_hopping_controls(self):
+        disabled = self.app.hopping_scope == "off"
+        for name in ("max-hops", "max-wait-room", "max-wait-library", "max-wait-city"):
+            self.query_one(f"#{name}", Input).disabled = disabled
+
+    @on(Input.Changed)
+    def changed_hopping(self, event):
+        if event.input.id in self.app.hopping_draft:
+            self.app.hopping_draft[event.input.id] = event.value
+
+    @on(Input.Submitted)
+    def submit_hopping(self, event):
+        if event.input.id in self.app.hopping_draft:
+            self.app.submit_search()
+
     def update_end(self):
+        self.query_one(
+            "#min-stay", Input
+        ).placeholder = f"{min(60, self.app.duration or 60)} (auto)"
         try:
             start = datetime.combine(
                 self.app.selected_day, time.fromisoformat(self.app.start_text)
             )
             end = start + timedelta(minutes=self.app.duration)
-            text = f"Until {end:%H:%M}" + (
+            text = f"Until {end:%H:%M} / fixed end" + (
                 " / crosses midnight" if end.date() != start.date() else ""
             )
         except ValueError:
@@ -493,11 +588,12 @@ class ResultsScreen(Page):
             )
             yield Static("", id="result-status", markup=False)
             yield ResultFilter(
-                placeholder="Filter library or room / Esc clears", id="result-filter"
+                placeholder="Filter library, room or desk / Esc clears",
+                id="result-filter",
             )
             with Vertical(id="result-content"):
                 yield ResultTable(
-                    id="result-table", cursor_type="row", zebra_stripes=False
+                    id="result-table", cursor_type="row", zebra_stripes=True
                 )
                 yield Static("", id="preview", markup=False)
         yield Footer()
@@ -516,10 +612,10 @@ class ResultsScreen(Page):
         content.set_class(wide, "wide")
         table.clear(columns=True)
         width = max(24, self.size.width - 6 - (42 if wide else 0))
-        library_width = max(12, (width - 10) // 2)
-        table.add_column("Library", width=library_width)
-        table.add_column("Room type", width=max(8, width - library_width - 10))
-        table.add_column("Desks", width=5)
+        table.add_column("Score", width=6)
+        table.add_column("Route / room", width=max(12, width - 25))
+        table.add_column("Hops", width=4)
+        table.add_column("Gap", width=6)
 
     def on_resize(self):
         if self.is_mounted and hasattr(self, "visible_matches"):
@@ -535,20 +631,22 @@ class ResultsScreen(Page):
         table = self.query_one(DataTable)
         query = query.casefold()
         matches = [
-            match
-            for match in self.app.result.matches
+            plan
+            for plan in self.app.result.itineraries
             if query
             in (
-                match.library.primary_name + " " + match.room.localized_description
+                route_label(plan)
+                + " "
+                + " ".join(
+                    desk.resource_name for stay in plan.stays for desk in stay.desks
+                )
             ).casefold()
         ]
         matches.sort(
-            key=lambda match: (
-                -len(match.desks) if self.sort_count else 0,
-                match.library.primary_name.casefold(),
-                match.room.localized_description.casefold(),
-                str(match.library.id),
-                match.room.resource_type,
+            key=lambda plan: (
+                -plan.score,
+                route_label(plan).casefold() if self.sort_count else "",
+                itinerary_key(plan),
             )
         )
         self.visible_matches = matches
@@ -556,28 +654,48 @@ class ResultsScreen(Page):
         with self.app.batch_update():
             table.clear()
             for index, match in enumerate(matches):
-                key = f"{match.library.id}/{match.room.resource_type}"
+                key = itinerary_key(match)
+                color = {
+                    "off": "#8FE3BF",
+                    "room-only": "#56D4DD",
+                    "library-only": "#E5B567",
+                    "city-hopping": "#B9A1FF",
+                }[match.scope]
                 table.add_row(
-                    Text(match.library.primary_name, no_wrap=True, overflow="ellipsis"),
+                    Text(f"{match.score:.1f}", style=f"bold {color}"),
                     Text(
-                        match.room.localized_description,
+                        route_label(match)
+                        + "\n"
+                        + " -> ".join(
+                            stay.desks[0].resource_name for stay in match.stays
+                        ),
                         no_wrap=True,
                         overflow="ellipsis",
                     ),
-                    str(len(match.desks)),
+                    str(match.hops),
+                    f"{match.gap_minutes} min",
                     key=key,
+                    height=2,
                 )
                 if key == selected:
                     table.move_cursor(row=index)
-        total = sum(len(match.desks) for match in matches)
         failures = len(self.app.result.failures)
-        text = f"{self.app.last_parameters.start:%H:%M} / {self.app.last_parameters.duration} min / {len(matches)} room types / {total} desks"
+        parameters = self.app.last_parameters
+        end = parameters.start + timedelta(minutes=parameters.duration)
+        text = f"{parameters.start:%H:%M}-{end:%H:%M}  /  {len(matches)} plans  /  ranked by comfort"
+        if self.app.result.itineraries:
+            direct = sum(plan.hops == 0 for plan in matches)
+            text += f"\n{direct} same-desk / {len(matches) - direct} hopping / zero-hop plans first"
+        if self.app.result.limited:
+            text += f"\nBest {parameters.max_results} results / raise the result limit to explore more"
         if failures:
             text += (
                 f"\nIncomplete: {failures} room types could not be checked / F4 details"
             )
         elif not matches:
             text += "\nNo matches / Edit parameters, change date, or refresh"
+            if parameters.hopping_scope == "room-only":
+                text += "\nRoom hops require verified room mappings; same-desk plans remain eligible."
         self.query_one("#result-status", Static).update(text)
         if not matches:
             self.query_one("#preview", Static).update("")
@@ -596,9 +714,7 @@ class ResultsScreen(Page):
             match = self.visible_matches[event.cursor_row]
             self.app.result_key = event.row_key.value
             self.query_one("#preview", Static).update(
-                f"{match.start:%H:%M}-{match.end:%H:%M} / "
-                + ", ".join(desk.resource_name for desk in match.desks[:5])
-                + "\nCandidates / recheck availability and eligibility before booking"
+                Text(describe_itinerary(match, compact=True))
             )
 
     @on(DataTable.RowSelected)
@@ -610,17 +726,9 @@ class ResultsScreen(Page):
         if row >= len(self.visible_matches):
             return
         match = self.visible_matches[row]
-        text = (
-            f"{match.library.primary_name}\n{match.room.localized_description}\n"
-            f"{match.start:%H:%M}-{match.end:%H:%M} / {match.start.tzinfo}\n\n"
-            + "\n".join(
-                f"{desk.resource_name} / ID {desk.resource_id}" for desk in match.desks
-            )
-            + "\n\n"
-            + (match.room.localized_subdescription or "")
-            + "\n\nCandidates only; recheck before reservation."
+        self.app.push_screen(
+            Details(describe_itinerary(match), "ITINERARY / BOOKING PLAN")
         )
-        self.app.push_screen(Details(text))
 
     def action_filter(self):
         widget = self.query_one(Input)
@@ -676,6 +784,15 @@ class SearchApp(App):
         self.day_data = None
         self.start_text = ""
         self.duration = 0
+        self.hopping_scope = "city-hopping"
+        self.hopping_draft = {
+            "max-hops": "1",
+            "min-stay": "",
+            "max-wait-room": "0",
+            "max-wait-library": "30",
+            "max-wait-city": "30",
+            "max-results": "100",
+        }
         self.library_ids = set()
         self.last_parameters = None
         self.result_key = None
@@ -832,7 +949,7 @@ class SearchApp(App):
         self.day_data = data
         if not self.start_text:
             self.start_text = default_start(self.selected_day, self.clock())
-        durations = data.durations
+        durations = data.search_durations
         if self.duration not in durations:
             self.duration = (
                 120 if 120 in durations else durations[0] if durations else 0
@@ -848,7 +965,7 @@ class SearchApp(App):
     def day_label(self):
         data = self.day_data
         if data.expires_at == 0:
-            freshness = f"SAVED / freshness unknown / imported {data.fetched_at:%Y-%m-%d %H:%M} UTC"
+            freshness = f"SAVED / age unknown / {data.fetched_at:%m-%d %H:%M} UTC"
         else:
             age = max(
                 0,
@@ -866,6 +983,7 @@ class SearchApp(App):
         if not isinstance(self.screen, SearchScreen):
             return
         screen = self.screen
+        invalid_field = "start"
         try:
             if not re.fullmatch(r"\d{2}:\d{2}", self.start_text):
                 raise ValueError("Start must use HH:MM")
@@ -878,12 +996,57 @@ class SearchApp(App):
                 raise ValueError(
                     "No supported durations for this date. Change date or refresh."
                 )
-            parameters = SearchParameters(start=start, duration=self.duration)
+            draft = self.hopping_draft
+            numeric = {}
+            for name in draft:
+                invalid_field = name
+                if name == "min-stay" and not draft[name]:
+                    numeric[name] = None
+                    continue
+                try:
+                    numeric[name] = int(draft[name])
+                except ValueError:
+                    raise ValueError(
+                        f"{name.replace('-', ' ').capitalize()} must use a whole number"
+                    ) from None
+            parameters = SearchParameters(
+                start=start,
+                duration=self.duration,
+                hopping_scope=self.hopping_scope,
+                max_hops=numeric["max-hops"],
+                min_stay_duration=numeric["min-stay"],
+                max_wait_room=numeric["max-wait-room"],
+                max_wait_library=numeric["max-wait-library"],
+                max_wait_city=numeric["max-wait-city"],
+                max_results=numeric["max-results"],
+            )
+            invalid_field = "start"
             interval(parameters, "Europe/Rome")
         except (ValueError, NotImplementedError) as exc:
-            screen.query_one("#search-error", Static).update(str(exc))
+            message = str(exc)
+            if isinstance(exc, ValidationError):
+                error = exc.errors()[0]
+                field = str(error["loc"][0]) if error["loc"] else "min_stay_duration"
+                invalid_field = (
+                    "min-stay"
+                    if field == "min_stay_duration"
+                    else field.replace("_", "-")
+                )
+                message = (
+                    f"{invalid_field.replace('-', ' ').capitalize()}: {error['msg']}"
+                )
+            screen.query_one("#search-error", Static).update(message)
             screen.query_one("#search-error").display = True
-            screen.query_one("#start", Input).focus()
+            if invalid_field.startswith("max-wait") or invalid_field == "max-results":
+                screen.query_one("#search-advanced", Collapsible).collapsed = False
+            widget = (
+                screen.query_one(f"#{invalid_field}")
+                if invalid_field in {"start", *self.hopping_draft}
+                else screen.query_one("#start")
+            )
+            if widget.disabled:
+                widget = screen.query_one("#start")
+            widget.focus()
             return
         screen.query_one("#search-error").display = False
         screen.query_one("#search-status", Static).update("Searching local data")
@@ -902,6 +1065,7 @@ class SearchApp(App):
             def ready():
                 self.last_parameters = parameters
                 self.result = result
+                self.result_key = None
                 self.switch_screen(ResultsScreen())
 
             self.when_visible(screen, generation, ready)
@@ -921,6 +1085,11 @@ class SearchApp(App):
                 "LOADING\nEsc cancels availability loading\n\n"
                 "SEARCH\nEnter or F5 search / F2 date / F3 libraries / Ctrl+R refresh\n"
                 "F6 switches form / day overview; Enter opens library details\n\n"
+                "HOPPING\nScope is a ceiling: room, library, then same city.\n"
+                "Single-desk and hopping plans are included; zero hops rank first.\n"
+                "Gaps include walking and reduce seated time; the end stays fixed.\n"
+                "Each stay must meet the minimum and the library's booking rules.\n"
+                "Room hops require verified room IDs. City travel is estimated.\n\n"
                 "OVERVIEW\n1-4h: desks with an allowed continuous window at any start.\n"
                 "Free seat-time: available / all reported time, including closed blocks.\n\n"
                 "RESULTS\nArrows or j/k move / Enter details / / filter / s sort\n"

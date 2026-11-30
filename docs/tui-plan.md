@@ -8,6 +8,10 @@ the notes below distinguish current behavior from further optimization.
 
 The second feature adds the search form's right-hand library overview. Its
 metrics and performance contract are documented in [search-statistics.md](search-statistics.md).
+Desk hopping, scoring, the expanded search form and itinerary results are now
+implemented; their current contract and verification are documented in
+[search-hopping.md](search-hopping.md). The first-version notes below retain
+the earlier single-desk baseline.
 
 - Run `uv run the-better-affluences`; `--data-dir` selects storage and
   `--concurrency` sets the positive request ceiling (default 8).

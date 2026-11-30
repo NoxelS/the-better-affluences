@@ -36,6 +36,12 @@ results, `s` changes sort order, and Enter opens desk details. Esc goes back or
 cancels loading. Ctrl+R refreshes the selected day, F1 opens help, and Ctrl+Q
 quits. Letter shortcuts do not interfere with typing in inputs.
 
+The search form shows a day overview on the right: each library's maximum
+bookable desk time, the share of desks with 1h/2h/3h/4h windows, and free seat-time.
+F6 focuses the overview and Enter opens exact counts. Metrics cover any start
+that day; library selection scopes the totals. See [search statistics](docs/search-statistics.md)
+for denominators, slot weighting and unknown-data handling.
+
 The dark layout works at 80x24, with a details sidebar in wide terminals.
 Network loads use up to eight pooled read requests, retry transient failures,
 and reuse the existing cache. A failed fetch preserves the previous complete

@@ -5,6 +5,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from functools import cached_property
 from pathlib import Path
 
 from ..core.api.async_client import AsyncAffluencesClient
@@ -12,6 +13,7 @@ from ..core.availability_data import AvailabilitySnapshot, fetch_day
 from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
 from ..core.search import Desk, Filters, Room, load_rooms, search_rooms
 from ..core.static_data import PLAYLIST_ID, STUDY_ROOM_IMAGE, save_records
+from ..core.statistics import summarize_libraries
 
 
 @dataclass
@@ -21,6 +23,10 @@ class DayData:
     records: dict[tuple[str, int], tuple[Filters, list[Desk]]]
     fetched_at: datetime
     expires_at: float
+
+    @cached_property
+    def overview(self):
+        return summarize_libraries(self.rooms, self.records, day=self.day)
 
     @property
     def stale(self):

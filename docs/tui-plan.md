@@ -6,6 +6,9 @@ the notes below distinguish current behavior from further optimization.
 
 ## Implementation notes
 
+The second feature adds the search form's right-hand library overview. Its
+metrics and performance contract are documented in [search-statistics.md](search-statistics.md).
+
 - Run `uv run the-better-affluences`; `--data-dir` selects storage and
   `--concurrency` sets the positive request ceiling (default 8).
 - The temporary `.ascii.logo` was moved into `tui/banner.py` at the user's request.

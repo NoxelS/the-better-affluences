@@ -29,6 +29,7 @@ from textual.widgets.option_list import Option
 
 from ..core.search import SearchParameters, interval
 from .banner import banner
+from .overview import OverviewPanel, describe_library
 from .service import SearchService, _gather
 from .state import (
     ROME,
@@ -304,44 +305,78 @@ class LibraryPicker(ModalScreen):
 
 
 class SearchScreen(Page):
-    BINDINGS: ClassVar[list[Binding]] = [
+    BINDINGS: ClassVar[list[Binding]] = NAV + [
         Binding("escape", "back", "Back"),
         Binding("f2", "date", "Date"),
         Binding("f3", "libraries", "Libraries"),
         Binding("f5", "search", "Search"),
+        Binding("f6", "overview", "Form / stats"),
         Binding("ctrl+r", "refresh", "Refresh"),
     ]
 
     def compose(self) -> ComposeResult:
         yield self.header("SEARCH")
-        with VerticalScroll(classes="body"):
+        with Vertical(classes="body"):
             yield Static(
                 self.app.day_label(), classes="subtitle", id="freshness", markup=False
             )
-            yield Static("Start / HH:MM", classes="field-label")
-            yield StartInput(
-                value=self.app.start_text,
-                placeholder="HH:MM",
-                id="start",
-                select_on_focus=True,
-            )
-            yield Static("Duration / 1 person", classes="field-label")
-            durations = self.app.day_data.durations
-            yield Select(
-                [(f"{value} min", value) for value in durations]
-                or [("No supported durations", 0)],
-                value=self.app.duration,
-                allow_blank=False,
-                id="duration",
-                disabled=not durations,
-            )
-            yield Static("", id="end-time", markup=False)
-            yield Button(self.library_label(), id="libraries")
-            yield Static("", id="search-error", classes="error", markup=False)
-            yield Static("", id="search-status", markup=False)
-            with Horizontal(classes="actions"):
-                yield Button("Search / Enter", id="submit-search", variant="primary")
+            with Horizontal(
+                id="search-layout",
+                classes="compact" if self.app.size.width < 80 else "",
+            ):
+                with VerticalScroll(id="search-form"):
+                    yield Static("Start / HH:MM", classes="field-label")
+                    yield StartInput(
+                        value=self.app.start_text,
+                        placeholder="HH:MM",
+                        id="start",
+                        select_on_focus=True,
+                    )
+                    yield Static("Duration / 1 person", classes="field-label")
+                    durations = self.app.day_data.durations
+                    yield Select(
+                        [(f"{value} min", value) for value in durations]
+                        or [("No supported durations", 0)],
+                        value=self.app.duration,
+                        allow_blank=False,
+                        id="duration",
+                        disabled=not durations,
+                    )
+                    yield Static("", id="end-time", markup=False)
+                    yield Button(self.library_label(), id="libraries")
+                    yield Static("", id="search-error", classes="error", markup=False)
+                    yield Static("", id="search-status", markup=False)
+                    with Horizontal(classes="actions"):
+                        yield Button(
+                            "Search / Enter", id="submit-search", variant="primary"
+                        )
+                yield OverviewPanel(
+                    self.app.day_data.overview.select(self.app.library_ids),
+                    id="search-overview",
+                )
         yield Footer()
+
+    def on_resize(self):
+        if self.is_mounted:
+            self.query_one("#search-layout").set_class(self.size.width < 80, "compact")
+
+    def action_overview(self):
+        table = self.query_one("#overview-table", DataTable)
+        if self.focused is table:
+            self.query_one("#start", Input).focus()
+        else:
+            table.focus()
+
+    def refresh_overview(self):
+        self.query_one(OverviewPanel).update_overview(
+            self.app.day_data.overview.select(self.app.library_ids)
+        )
+
+    @on(OverviewPanel.Inspect)
+    def inspect_overview(self, event):
+        self.app.push_screen(
+            Details(describe_library(event.library), "LIBRARY OVERVIEW")
+        )
 
     def on_mount(self):
         self.query_one("#start", Input).focus()
@@ -400,6 +435,7 @@ class SearchScreen(Page):
             if value is not None:
                 self.app.library_ids = value
                 self.query_one("#libraries", Button).label = self.library_label()
+                self.refresh_overview()
 
         self.app.push_screen(LibraryPicker(libraries, self.app.library_ids), selected)
 
@@ -698,7 +734,10 @@ class SearchApp(App):
             if (
                 generation == self.generation
                 and self.screen is screen
-                and (now - last_progress[0] >= 0.1 or message.startswith("Saving"))
+                and (
+                    now - last_progress[0] >= 0.1
+                    or message.startswith(("Saving", "Calculating"))
+                )
             ):
                 last_progress[0] = now
                 screen.query_one("#boot-status", Static).update(message)
@@ -764,7 +803,10 @@ class SearchApp(App):
             if (
                 generation == self.generation
                 and self.screen is screen
-                and (now - last_progress[0] >= 0.1 or message.startswith("Saving"))
+                and (
+                    now - last_progress[0] >= 0.1
+                    or message.startswith(("Saving", "Calculating"))
+                )
             ):
                 last_progress[0] = now
                 screen.query_one("#load-status", Static).update(message)
@@ -777,6 +819,8 @@ class SearchApp(App):
                     self.rooms, self.selected_day, progress, force=self.force_load
                 )
             )
+            progress("Calculating day overview")
+            await asyncio.to_thread(lambda: data.overview)
             self.when_visible(screen, generation, lambda: self.accept_day(data))
         except (httpx.HTTPError, OSError, sqlite3.Error, ValueError, KeyError) as exc:
             message = str(exc)
@@ -875,7 +919,10 @@ class SearchApp(App):
                 "GLOBAL\nF1 Help / Ctrl+Q Quit / Tab and Shift+Tab move focus\n\n"
                 "DATE\nArrows or j/k move / 1-7 select / Enter continue / d custom date\n\n"
                 "LOADING\nEsc cancels availability loading\n\n"
-                "SEARCH\nEnter or F5 search / F2 date / F3 libraries / Ctrl+R refresh\n\n"
+                "SEARCH\nEnter or F5 search / F2 date / F3 libraries / Ctrl+R refresh\n"
+                "F6 switches form / day overview; Enter opens library details\n\n"
+                "OVERVIEW\n1-4h: desks with an allowed continuous window at any start.\n"
+                "Free seat-time: available / all reported time, including closed blocks.\n\n"
                 "RESULTS\nArrows or j/k move / Enter details / / filter / s sort\n"
                 "e or Esc edit / F2 date / Ctrl+R refresh / F4 failures\n\n"
                 "Text input keeps ordinary letter keys.\nAll times use Europe/Rome.",

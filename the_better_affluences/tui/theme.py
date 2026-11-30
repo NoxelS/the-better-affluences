@@ -26,8 +26,16 @@ LoadingIndicator { height: 1; max-width: 24; }
 #custom-date { width: 24; }
 .field-label { height: 1; color: #8493A5; }
 #start { width: 20; }
-#duration { width: 32; margin-bottom: 0; }
+#duration { width: 32; max-width: 100%; margin-bottom: 0; }
 #end-time { height: 1; color: #56D4DD; }
+#search-layout { height: 1fr; }
+#search-form { width: 28; height: 1fr; }
+#search-overview { width: 1fr; height: 1fr; margin-left: 2; border-left: solid #25364A; padding-left: 1; }
+#overview-summary { height: auto; margin-bottom: 1; }
+#overview-table { height: 1fr; background: #0B0F14; }
+#search-layout.compact { layout: vertical; overflow-y: auto; }
+#search-layout.compact #search-form { width: 100%; height: auto; min-height: 18; }
+#search-layout.compact #search-overview { width: 100%; height: 18; margin-left: 0; margin-top: 1; }
 #search-status { height: auto; color: #56D4DD; display: none; }
 #search-error { display: none; }
 #result-filter { display: none; }

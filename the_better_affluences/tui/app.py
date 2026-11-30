@@ -588,6 +588,72 @@ class Details(ModalScreen):
         self.dismiss()
 
 
+class BookingPlan(ModalScreen):
+    BINDINGS: ClassVar[list[Binding]] = [Binding("escape", "close", "Close")]
+
+    def __init__(self, plan):
+        super().__init__()
+        self.plan = plan
+        self.busy = False
+        self.confirming = False
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="dialog"):
+            yield Static("ITINERARY / BOOKING PLAN", classes="dialog-title")
+            with VerticalScroll(id="detail-scroll"):
+                yield Static(
+                    Text(describe_itinerary(self.plan) + f"\nEmail: {self.app.email}"),
+                    id="detail-text",
+                )
+                yield Static("", id="booking-status", markup=False)
+            yield Button("Request bookings", id="book-plan", variant="primary")
+            yield Button("Close / Esc", id="close-booking")
+        yield Footer()
+
+    @on(Button.Pressed, "#book-plan")
+    def request_booking(self):
+        if self.busy:
+            return
+        if not self.confirming:
+            self.confirming = True
+            self.query_one("#booking-status", Static).update(
+                "Submit requests for every listed stay? Confirm below. Each may require email confirmation."
+            )
+            self.query_one("#book-plan", Button).label = "Confirm requests"
+            return
+        self.busy = True
+        self.query_one("#book-plan", Button).disabled = True
+        self.query_one("#close-booking", Button).disabled = True
+        self.submit()
+
+    @work
+    async def submit(self):
+        self.query_one("#booking-status", Static).update(
+            "Checking availability and sending requests…"
+        )
+        try:
+            outcomes = await self.app.service.book_itinerary(self.plan, self.app.email)
+            lines = [
+                f"{item.stay.start:%H:%M}-{item.stay.end:%H:%M} {item.stay.desks[0].resource_name}: {item.status}"
+                for item in outcomes
+            ]
+            self.query_one("#booking-status", Static).update(
+                "\n".join(lines) + "\nCheck your email to confirm or cancel requests."
+            )
+        except Exception:  # noqa: BLE001
+            self.query_one("#booking-status", Static).update(
+                "Booking interrupted; check your email before retrying."
+            )
+        finally:
+            self.busy = False
+            self.query_one("#close-booking", Button).disabled = False
+
+    @on(Button.Pressed, "#close-booking")
+    def action_close(self):
+        if not self.busy:
+            self.dismiss()
+
+
 class ResultsScreen(Page):
     BINDINGS: ClassVar[list[Binding]] = NAV + [
         Binding("escape", "back", "Edit"),
@@ -746,9 +812,7 @@ class ResultsScreen(Page):
         if row >= len(self.visible_matches):
             return
         match = self.visible_matches[row]
-        self.app.push_screen(
-            Details(describe_itinerary(match), "ITINERARY / BOOKING PLAN")
-        )
+        self.app.push_screen(BookingPlan(match))
 
     def action_filter(self):
         widget = self.query_one(Input)

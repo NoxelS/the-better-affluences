@@ -219,3 +219,19 @@ combining two best single-person routes can collide or separate the group.
 Synchronized moves are the smaller first extension. Independent moves require
 per-person hop budgets and minimum-stay clocks. The existing legal-stay,
 transfer and location rules can be reused.
+
+## Requesting bookings
+
+Open an itinerary and choose **Request bookings**. The confirmation shows the
+startup email and each desk's exact time. After confirmation, the app fetches
+current availability and durations for every stay. If a stay is unavailable or
+requires additional information, it submits none. Otherwise it sends one request
+per stay, in order, and stops on the first failure. Results identify requests
+sent, rejected, or not submitted. A confirmation request requires the email
+step; it is not a confirmed booking.
+
+A timeout, server error, or unexpected response can leave the outcome unknown.
+The app does not retry these requests: check your email before taking further
+action. Earlier requests may still need confirmation or cancellation by email.
+Availability can change after the check. The upstream API is undocumented;
+additional authentication and cancellation are not supported by this flow.

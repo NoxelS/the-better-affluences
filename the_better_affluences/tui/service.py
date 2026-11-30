@@ -9,10 +9,12 @@ from datetime import UTC, date, datetime
 from functools import cached_property
 from pathlib import Path
 
+import httpx
+
 from ..core.api.async_client import AsyncAffluencesClient
 from ..core.availability_data import AvailabilitySnapshot, fetch_day
 from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
-from ..core.search import Desk, Filters, Room, load_rooms, search_rooms
+from ..core.search import Desk, Filters, Room, desk_matches, load_rooms, search_rooms
 from ..core.search_config import RoutingRules
 from ..core.static_data import PLAYLIST_ID, STUDY_ROOM_IMAGE, save_records
 from ..core.statistics import summarize_libraries
@@ -100,6 +102,12 @@ async def _gather(coroutines):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+@dataclass
+class BookingOutcome:
+    stay: object
+    status: str
+
+
 class SearchService:
     def __init__(self, data_dir=Path(".data"), *, transport=None, concurrency=8):
         self.data_dir = Path(data_dir)
@@ -107,6 +115,105 @@ class SearchService:
         self.concurrency = concurrency
         self.days = OrderedDict()
         self.routing = RoutingRules.load(self.data_dir / "search-routing.json")
+
+    async def book_itinerary(self, plan, email):
+        """Revalidate every stay, then submit once per stay in order."""
+        outcomes = [BookingOutcome(stay, "not submitted") for stay in plan.stays]
+        async with httpx.AsyncClient(
+            headers={
+                "x-service-name": "website",
+                "User-Agent": "website-ssr",
+                "Accept-Language": "it",
+            },
+            transport=self.transport,
+            timeout=10.0,
+        ) as client:
+            base = "https://reservation.affluences.com"
+            try:
+                for outcome in outcomes:
+                    stay = outcome.stay
+                    date = stay.start.date().isoformat()
+                    site = stay.library.id
+                    kind = stay.room.resource_type
+                    filters = await client.get(
+                        f"{base}/api/sites/{site}/types/{kind}/filters",
+                        params={"date": date},
+                    )
+                    filters.raise_for_status()
+                    available = await client.get(
+                        f"{base}/api/resources/{site}/available",
+                        params={"date": date, "type": kind},
+                    )
+                    available.raise_for_status()
+                    data = available.json()
+                    resource = next(
+                        (
+                            Desk.model_validate(item)
+                            for item in data
+                            if item.get("resource_id") == stay.desks[0].resource_id
+                        ),
+                        None,
+                    )
+                    duration = int((stay.end - stay.start).total_seconds() / 60)
+                    if (
+                        resource is None
+                        or duration
+                        not in Filters.model_validate(filters.json()).durations
+                        or not desk_matches(resource, stay.start, stay.end)
+                    ):
+                        outcome.status = "unavailable"
+                        return outcomes
+                    extra = resource.model_extra or {}
+                    if any(
+                        value
+                        for key, value in extra.items()
+                        if key.endswith("_required") and value
+                    ):
+                        outcome.status = (
+                            "requires additional information; use the website"
+                        )
+                        return outcomes
+            except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+                outcome.status = f"preflight failed: {type(exc).__name__}"
+                return outcomes
+            for outcome in outcomes:
+                stay = outcome.stay
+                payload = {
+                    "auth_type": None,
+                    "email": email,
+                    "date": stay.start.date().isoformat(),
+                    "start_time": stay.start.strftime("%H:%M"),
+                    "end_time": stay.end.strftime("%H:%M"),
+                    "person_count": 1,
+                    "note": None,
+                    "user_firstname": None,
+                    "user_lastname": None,
+                    "user_phone": None,
+                }
+                try:
+                    response = await client.post(
+                        f"{base}/api/reserve/{stay.desks[0].resource_id}", json=payload
+                    )
+                    if response.status_code >= 500:
+                        outcome.status = (
+                            "unknown outcome; check your email before retrying"
+                        )
+                        break
+                    if response.is_error:
+                        outcome.status = f"rejected (HTTP {response.status_code})"
+                        break
+                    data = response.json()
+                    if data.get("success") == "reservation_confirm_request_send":
+                        outcome.status = "confirmation requested"
+                    else:
+                        outcome.status = (
+                            "unknown response; check your email before retrying"
+                        )
+                        break
+                except (httpx.TransportError, ValueError, TypeError):
+                    outcome.status = "unknown outcome; check your email before retrying"
+                    break
+        return outcomes
 
     def _settings(self, email=None):
         self.data_dir.mkdir(parents=True, exist_ok=True)

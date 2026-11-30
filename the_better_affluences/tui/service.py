@@ -1,0 +1,227 @@
+"""Background loading and parsed local snapshots for the search interface."""
+
+import asyncio
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+from ..core.api.async_client import AsyncAffluencesClient
+from ..core.availability_data import AvailabilitySnapshot, fetch_day
+from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
+from ..core.search import Desk, Filters, Room, load_rooms, search_rooms
+from ..core.static_data import PLAYLIST_ID, STUDY_ROOM_IMAGE, save_records
+
+
+@dataclass
+class DayData:
+    day: date
+    rooms: list[Room]
+    records: dict[tuple[str, int], tuple[Filters, list[Desk]]]
+    fetched_at: datetime
+    expires_at: float
+
+    @property
+    def stale(self):
+        return self.expires_at <= time.time()
+
+    @property
+    def durations(self):
+        return sorted(
+            {
+                value
+                for filters, _ in self.records.values()
+                for value in filters.durations
+                if value > 0
+            }
+        )
+
+    def _record(self, site_id, type_id, day):
+        if day != self.day.isoformat():
+            raise ValueError("Requested date differs from the loaded snapshot")
+        return self.records[(site_id, type_id)]
+
+    def reservation_filters(self, site_id, type_id, date):
+        return self._record(site_id, type_id, date)[0]
+
+    def availability(self, site_id, type_id, date, start_hour=None):
+        return self._record(site_id, type_id, date)[1]
+
+    def search(self, parameters, libraries):
+        rooms = [
+            room
+            for room in self.rooms
+            if not libraries or str(room.library.id) in libraries
+        ]
+        # Pydantic model_validate returns existing instances without reparsing.
+        return search_rooms(self, rooms, parameters)
+
+
+class _RawDay:
+    """Adapt parsed data to the existing atomic snapshot writer once per load."""
+
+    def __init__(self, day):
+        self.day = day
+
+    def reservation_filters(self, *args):
+        return self.day.reservation_filters(*args).model_dump()
+
+    def availability(self, *args):
+        return [desk.model_dump() for desk in self.day.availability(*args)]
+
+
+async def _gather(coroutines):
+    tasks = [asyncio.create_task(coroutine) for coroutine in coroutines]
+    try:
+        return await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class SearchService:
+    def __init__(self, data_dir=Path(".data"), *, transport=None, concurrency=8):
+        self.data_dir = Path(data_dir)
+        self.transport = transport
+        self.concurrency = concurrency
+        self.days = OrderedDict()
+
+    def _client(self, force=False):
+        return AsyncAffluencesClient(
+            self.data_dir / "cache.sqlite3",
+            transport=self.transport,
+            concurrency=self.concurrency,
+            force=force,
+        )
+
+    async def load_static(self, progress):
+        async with self._client() as client:
+            libraries = []
+            seen = set()
+            page = 0
+            while True:
+                progress(f"Discovering libraries / page {page + 1}")
+                result = SiteSearchResponse.model_validate(
+                    await client.search_sites(
+                        {"playlist_id": PLAYLIST_ID, "page": page}
+                    )
+                ).data
+                ids = {str(site.id) for site in result.results}
+                if ids and ids <= seen:
+                    raise ValueError("Search returned no new libraries")
+                seen.update(ids)
+                libraries.extend(
+                    site
+                    for site in result.results
+                    if any(
+                        status.state == "booking_available" for status in site.status
+                    )
+                )
+                if len(result.results) < result.max_size:
+                    break
+                page += 1
+            done = 0
+
+            async def fetch(library):
+                nonlocal done
+                raw = await client.reservation_info(str(library.id))
+                info = ReservationInfo.model_validate(raw)
+                record = LibraryRecord(
+                    library=library,
+                    rooms=[
+                        room for room in info.types if room.image == STUDY_ROOM_IMAGE
+                    ],
+                    reservation_info=raw,
+                )
+                done += 1
+                progress(f"Libraries {done}/{len(libraries)}")
+                return record
+
+            records = await _gather(fetch(library) for library in libraries)
+        progress("Saving library data")
+        await asyncio.to_thread(save_records, records, self.data_dir / "static.sqlite3")
+        return await self.saved_static()
+
+    async def saved_static(self):
+        return await asyncio.to_thread(load_rooms, self.data_dir / "static.sqlite3")
+
+    async def load_day(self, rooms, day, progress, *, force=False):
+        manifest = tuple(room.model_dump_json() for room in rooms)
+        key = (day, manifest)
+        existing = self.days.get(key)
+        if not force and existing is not None and not existing.stale:
+            self.days.move_to_end(key)
+            return existing
+        records = {}
+        async with self._client(force) as client:
+            progress(f"Room types 0/{len(rooms)}")
+
+            async def fetch(room):
+                site_id, type_id = str(room.library.id), room.room.resource_type
+                raw_filters, raw_desks = await asyncio.gather(
+                    client.reservation_filters(site_id, type_id, day.isoformat()),
+                    client.availability(site_id, type_id, day.isoformat()),
+                )
+                if not isinstance(raw_desks, list):
+                    raise ValueError(  # noqa: TRY004
+                        "Availability response must contain an array of desks"
+                    )
+
+                def parse():
+                    filters = Filters.model_validate(raw_filters)
+                    desks = [Desk.model_validate(raw) for raw in raw_desks]
+                    if any(desk.resource_type != type_id for desk in desks):
+                        raise ValueError("Unexpected reservation type in response")
+                    return filters, desks
+
+                filters, desks = await asyncio.to_thread(parse)
+                records[(site_id, type_id)] = (filters, desks)
+                progress(f"Room types {len(records)}/{len(rooms)}")
+
+            await _gather(fetch(room) for room in rooms)
+            data = DayData(day, rooms, records, client.fetched_at, client.expires_at)
+        progress("Saving daily snapshot")
+        await asyncio.to_thread(
+            fetch_day, _RawDay(data), rooms, day, self.data_dir / "availability.sqlite3"
+        )
+        self.days[key] = data
+        self.days.move_to_end(key)
+        while len(self.days) > 3:
+            self.days.popitem(last=False)
+        return data
+
+    async def saved_day(self, day):
+        def read():
+            snapshot = AvailabilitySnapshot(self.data_dir / "availability.sqlite3")
+            try:
+                rooms = snapshot.rooms(day.isoformat())
+                row = snapshot.db.execute(
+                    "SELECT fetched_at FROM availability_days WHERE day = ?",
+                    (day.isoformat(),),
+                ).fetchone()
+                records = {}
+                for room in rooms:
+                    key = (str(room.library.id), room.room.resource_type)
+                    records[key] = (
+                        Filters.model_validate(
+                            snapshot.reservation_filters(*key, day.isoformat())
+                        ),
+                        [
+                            Desk.model_validate(raw)
+                            for raw in snapshot.availability(*key, day.isoformat())
+                        ],
+                    )
+                return DayData(
+                    day,
+                    rooms,
+                    records,
+                    datetime.fromisoformat(row[0]).astimezone(UTC),
+                    0,
+                )
+            finally:
+                snapshot.close()
+
+        return await asyncio.to_thread(read)

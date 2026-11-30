@@ -68,31 +68,28 @@ def test_failures_and_reservations_are_not_cached(tmp_path):
         )
 
 
-def test_delay_applies_to_requests_but_not_cache_hits(tmp_path, monkeypatch):
+def test_cache_hits_avoid_requests_and_no_artificial_delay_is_added(
+    tmp_path, monkeypatch
+):
     delays = []
-    bounds = []
-    monkeypatch.setattr(
-        "the_better_affluences.core.api.client.random.uniform",
-        lambda lower, upper: bounds.append((lower, upper)) or 0.6,
-    )
-    monkeypatch.setattr(
-        "the_better_affluences.core.api.client.time.sleep", delays.append
-    )
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={}))
-    with AffluencesClient(tmp_path / "cache.db", transport=transport) as client:
+    calls = []
+    monkeypatch.setattr("time.sleep", delays.append)
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, json={})
+
+    with AffluencesClient(
+        tmp_path / "cache.db", transport=httpx.MockTransport(handler)
+    ) as client:
         client.playlist(152)
         client.playlist(152)
         client.reserve(1, {})
-    assert bounds == [(0.5, 0.7), (0.5, 0.7)]
-    assert delays == [0.6, 0.6]
+    assert len(calls) == 2
+    assert delays == []
 
 
-def test_reservation_filters_include_date_in_request_and_cache_key(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setattr(
-        "the_better_affluences.core.api.client.time.sleep", lambda _: None
-    )
+def test_reservation_filters_include_date_in_request_and_cache_key(tmp_path):
     requests = []
 
     def handler(request):

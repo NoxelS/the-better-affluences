@@ -51,9 +51,6 @@ class AffluencesClient:
         self.close()
 
     def _request(self, method: str, url: str, **kwargs: Any) -> Any:
-        # Bound request rate independently of the response time. Cache hits do
-        # not reach this method and therefore do not incur a delay.
-        # time.sleep(random.uniform(0.5, 0.7))
         response = self.http.request(method, url, **kwargs)
         response.raise_for_status()
         return response.json()

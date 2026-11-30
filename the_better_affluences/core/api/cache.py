@@ -2,6 +2,7 @@
 
 import functools
 import hashlib
+import inspect
 import json
 import sqlite3
 import time
@@ -48,6 +49,40 @@ class SQLiteCache:
     def close(self) -> None:
         self._connection.close()
 
+    def get_entry(self, key: str) -> tuple[Any, float] | None:
+        """Read a live value and its original expiry without renewing its age."""
+        row = self._connection.execute(
+            "SELECT value, expires_at FROM cache WHERE key = ?", (key,)
+        ).fetchone()
+        if row is None or row[1] <= time.time():
+            return None
+        return json.loads(row[0]), row[1]
+
+    def set_entries(self, entries: dict[str, tuple[Any, float]]) -> None:
+        """Commit a batch using the expiry recorded when each response arrived."""
+        with self._connection:
+            self._connection.executemany(
+                "INSERT OR REPLACE INTO cache (key, expires_at, value) VALUES (?, ?, ?)",
+                [
+                    (key, expires, json.dumps(value, ensure_ascii=False))
+                    for key, (value, expires) in entries.items()
+                ],
+            )
+
+
+def cache_key(function: Callable, scope: dict, *args: Any, **kwargs: Any) -> str:
+    """Use identical scoped keys for synchronous and asynchronous readers."""
+    bound = inspect.signature(function).bind(None, *args, **kwargs)
+    bound.apply_defaults()
+    parameters = dict(bound.arguments)
+    parameters.pop(next(iter(parameters)))
+    payload = json.dumps(
+        [function.__module__, function.__qualname__, scope, parameters],
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
 
 def cached_result(ttl: float) -> Callable[[Callable[P, T]], Callable[P, T]]:
     """Cache a client's JSON result for ``ttl`` seconds; errors are never cached."""
@@ -58,24 +93,7 @@ def cached_result(ttl: float) -> Callable[[Callable[P, T]], Callable[P, T]]:
         @functools.wraps(function)
         def wrapper(*args: P.args, **kwargs: P.kwargs) -> T:
             client = args[0]
-            # Bind defaults so positional and keyword calls share a cache entry.
-            import inspect
-
-            bound = inspect.signature(function).bind(*args, **kwargs)
-            bound.apply_defaults()
-            parameters = dict(bound.arguments)
-            parameters.pop(next(iter(parameters)))
-            payload = json.dumps(
-                [
-                    function.__module__,
-                    function.__qualname__,
-                    client.cache_scope,
-                    parameters,
-                ],
-                sort_keys=True,
-                separators=(",", ":"),
-            )
-            key = hashlib.sha256(payload.encode()).hexdigest()
+            key = cache_key(function, client.cache_scope, *args[1:], **kwargs)
             found, value = client.cache.get(key)
             if found:
                 return value
@@ -83,6 +101,7 @@ def cached_result(ttl: float) -> Callable[[Callable[P, T]], Callable[P, T]]:
             client.cache.set(key, result, ttl)
             return result
 
+        wrapper.cache_ttl = ttl
         return wrapper
 
     return decorate

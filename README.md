@@ -1,7 +1,8 @@
 # The Better Affluences
 
 A Python CLI project for finding and booking rooms on Affluences in Padova.
-Room search and booking are not implemented yet.
+Includes a keyboard-first terminal interface and local availability search.
+Booking is not implemented yet.
 
 ## Development
 
@@ -13,6 +14,43 @@ uv run the-better-affluences --help
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+## Terminal interface
+
+```sh
+uv run the-better-affluences
+# Optional local storage and request-pool settings:
+uv run the-better-affluences --data-dir .data --concurrency 8
+```
+
+Startup displays the banner for at least one second while loading library data.
+Choose today through six days ahead, or enter a custom `YYYY-MM-DD` date. The
+default is today before 22:00 Europe/Rome and tomorrow thereafter. Enter loads
+whole-day availability; then specify start time, duration and optional libraries.
+Searches, result filtering and sorting use parsed in-memory data without HTTP.
+
+The footer shows the current shortcuts. Arrows or `j`/`k` navigate lists;
+`1`–`7` select a date row; `d` opens custom date input. Enter continues or
+searches; F5 also searches. F2 changes date, F3 selects libraries, `/` filters
+results, `s` changes sort order, and Enter opens desk details. Esc goes back or
+cancels loading. Ctrl+R refreshes the selected day, F1 opens help, and Ctrl+Q
+quits. Letter shortcuts do not interfere with typing in inputs.
+
+The dark layout works at 80x24, with a details sidebar in wide terminals.
+Network loads use up to eight pooled read requests, retry transient failures,
+and reuse the existing cache. A failed fetch preserves the previous complete
+snapshot. The error screen can explicitly load saved data; its freshness is
+marked unknown. Ctrl+R bypasses cached responses for the selected date only.
+This interface does not submit reservations.
+
+Preview the packaged banner independently:
+
+```sh
+uv run python -m the_better_affluences.tui.banner
+```
+
+See [the TUI design and implementation notes](docs/tui-plan.md) for lifecycle,
+cache, keyboard and verification details.
 
 ## API client
 
@@ -55,10 +93,10 @@ are potentially bookable reservation types, not confirmed individual rooms or
 current availability. Playlist 152 includes locations outside Padova. Both
 databases in `.data/` are local and ignored by Git.
 
-Every outbound API request waits for a uniformly random 500–700 ms first.
-Cache hits make no request and incur no delay. Requests are sequential within
-the importer; this is a conservative pacing choice, not a measured model of
-human browsing, and separate processes are not coordinated.
+The batch importers issue sequential requests without artificial delays. The
+terminal interface uses bounded asynchronous concurrency. Both paths share
+scoped cache keys and TTLs; cache hits make no network request. Separate
+processes do not coordinate request limits.
 
 The importer logs discovery and saving and displays progress while fetching
 reservation types. Use `uv run fetch_static_data --verbose` for per-page and

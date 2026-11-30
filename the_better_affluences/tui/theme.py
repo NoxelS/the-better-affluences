@@ -1,0 +1,50 @@
+"""Compact terminal palette and layouts."""
+
+CSS = """
+Screen { background: #0B0F14; color: #D7E0EA; }
+Screen > .body { height: 1fr; padding: 1 2; }
+.header { height: 1; padding: 0 1; background: #111923; color: #5B8CFF; text-style: bold; }
+.subtitle { height: auto; margin-bottom: 1; color: #8493A5; }
+Footer { background: #111923; }
+FooterKey > .footer-key--key { background: #5B8CFF; color: #0B0F14; }
+Input, Button, OptionList, SelectionList { border: solid #25364A; background: #111923; }
+Input:focus, Button:focus, OptionList:focus, SelectionList:focus { border: solid #56D4DD; }
+Input { margin-bottom: 0; }
+Select { height: 3; border: none; background: #111923; }
+Select > SelectCurrent { border: solid #25364A; background: #111923; }
+Select:focus > SelectCurrent { border: solid #56D4DD; }
+Button { min-width: 12; margin-right: 1; }
+.error { height: auto; color: #F07178; margin-top: 1; }
+.actions { height: 3; margin-top: 1; }
+.loading-body { align: center middle; height: 1fr; }
+#banner { width: auto; height: auto; max-width: 100%; }
+#load-status, #boot-status { height: 2; width: 100%; text-align: center; color: #56D4DD; }
+LoadingIndicator { height: 1; max-width: 24; }
+#boot-error, #load-error { width: 100%; text-align: center; }
+#boot-actions, #load-actions { align: center middle; height: 3; }
+#days { height: 9; margin-bottom: 1; }
+#custom-date { width: 24; }
+.field-label { height: 1; color: #8493A5; }
+#start { width: 20; }
+#duration { width: 32; margin-bottom: 0; }
+#end-time { height: 1; color: #56D4DD; }
+#search-status { height: auto; color: #56D4DD; display: none; }
+#search-error { display: none; }
+#result-filter { display: none; }
+#result-table { height: 1fr; background: #0B0F14; }
+DataTable > .datatable--header { background: #111923; color: #8493A5; }
+DataTable > .datatable--cursor { background: #223C64; color: #FFFFFF; text-style: bold; }
+#result-status { height: auto; min-height: 2; color: #56D4DD; }
+#result-content { height: 1fr; layout: vertical; }
+#preview { height: 3; color: #8493A5; }
+#result-content.wide { layout: horizontal; }
+#result-content.wide #result-table { width: 1fr; }
+#result-content.wide #preview { width: 40; height: 1fr; margin-left: 2; border-left: solid #25364A; padding-left: 1; }
+ModalScreen { align: center middle; background: #000000 65%; }
+.dialog { width: 70; max-width: 95%; height: 80%; max-height: 32; border: solid #56D4DD; background: #111923; padding: 1 2; }
+.dialog-title { height: 2; color: #56D4DD; text-style: bold; }
+#detail-scroll { height: 1fr; min-height: 3; }
+#detail-text { height: auto; }
+#library-list { height: 1fr; min-height: 3; }
+#small-terminal { dock: top; height: 1; background: #E5B567; color: #0B0F14; display: none; }
+"""

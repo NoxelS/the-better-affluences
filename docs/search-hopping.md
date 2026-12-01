@@ -235,3 +235,12 @@ The app does not retry these requests: check your email before taking further
 action. Earlier requests may still need confirmation or cancellation by email.
 Availability can change after the check. The upstream API is undocumented;
 additional authentication and cancellation are not supported by this flow.
+
+## Saved TUI settings
+
+The TUI saves the hopping scope, hop and gap limits, minimum stay, result limit,
+and selected library IDs to `settings.sqlite3` in the selected data directory.
+Changes are saved as they are made; library selection is saved when applied.
+An empty selection means all libraries. Selected IDs remain saved even when a
+library is unavailable on the current day. Start time, date, and window duration
+are not saved. Missing or invalid settings fall back to their defaults.

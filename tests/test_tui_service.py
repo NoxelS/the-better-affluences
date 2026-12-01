@@ -247,3 +247,19 @@ def test_cache_reuse_preserves_original_response_age(tmp_path, monkeypatch):
             assert client.fetched_at.timestamp() == 100
 
     asyncio.run(scenario())
+
+
+def test_search_settings_round_trip_without_affecting_email(tmp_path):
+    async def scenario():
+        service = SearchService(data_dir=tmp_path)
+        await service.save_email("person@example.org")
+        settings = {
+            "scope": "room-only",
+            "draft": {"max-hops": "2", "min-stay": ""},
+            "libraries": ["library-a", "library-b"],
+        }
+        await service.save_search_settings(settings)
+        assert await SearchService(data_dir=tmp_path).load_search_settings() == settings
+        assert await service.load_email() == "person@example.org"
+
+    asyncio.run(scenario())

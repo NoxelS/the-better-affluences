@@ -1,6 +1,7 @@
 """Background loading and parsed local snapshots for the search interface."""
 
 import asyncio
+import json
 import sqlite3
 import time
 from collections import OrderedDict
@@ -236,6 +237,35 @@ class SearchService:
 
     async def save_email(self, email):
         await asyncio.to_thread(self._settings, email)
+
+    def _search_settings(self, settings=None):
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.data_dir / "settings.sqlite3") as db:
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+            )
+            if settings is not None:
+                db.execute(
+                    "INSERT OR REPLACE INTO settings VALUES (?, ?)",
+                    ("search", json.dumps(settings)),
+                )
+                return None
+            row = db.execute(
+                "SELECT value FROM settings WHERE key = ?", ("search",)
+            ).fetchone()
+            if not row:
+                return {}
+            try:
+                value = json.loads(row[0])
+            except (ValueError, TypeError):
+                return {}
+            return value if isinstance(value, dict) else {}
+
+    async def load_search_settings(self):
+        return await asyncio.to_thread(self._search_settings)
+
+    async def save_search_settings(self, settings):
+        await asyncio.to_thread(self._search_settings, settings)
 
     def _client(self, force=False):
         return AsyncAffluencesClient(

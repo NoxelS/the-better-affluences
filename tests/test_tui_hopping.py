@@ -3,7 +3,7 @@ import asyncio
 import pytest
 from test_hopping import location, seat
 from test_tui_app import Service, clock, no_hold, settle
-from textual.widgets import DataTable, Input, Select, Static
+from textual.widgets import DataTable, Input, Select, SelectionList, Static
 
 from the_better_affluences.core.search import Filters
 from the_better_affluences.tui.app import ResultsScreen, SearchApp, SearchScreen
@@ -162,3 +162,69 @@ def test_results_include_hopping_and_select_zero_hops_first_on_every_search():
             assert app.last_parameters.hopping_scope == "city-hopping"
 
     asyncio.run(scenario())
+
+
+def test_search_settings_survive_restart_and_keep_unavailable_libraries(tmp_path):
+    from the_better_affluences.tui.service import SearchService
+
+    class PersistentService(HoppingService):
+        def __init__(self):
+            super().__init__()
+            self.settings = SearchService(tmp_path)
+
+        async def load_search_settings(self):
+            return await self.settings.load_search_settings()
+
+        async def save_search_settings(self, value):
+            await self.settings.save_search_settings(value)
+
+    async def scenario():
+        service = PersistentService()
+        first = SearchApp(service=service, clock=clock, startup_wait=no_hold)
+        async with first.run_test() as pilot:
+            await settle(first, pilot)
+            first.screen.query_one("#max-hops", Input).value = "3"
+            first.screen.query_one("#hopping-scope", Select).value = "room-only"
+            await pilot.press("f3")
+            await pilot.pause()
+            library_id = str(first.day_data.rooms[0].library.id)
+            first.screen.query_one(SelectionList).select(library_id)
+            await pilot.click("#apply-libraries")
+            await pilot.pause()
+        second = SearchApp(
+            service=PersistentService(), clock=clock, startup_wait=no_hold
+        )
+        async with second.run_test() as pilot:
+            await settle(second, pilot)
+            assert second.screen.query_one("#max-hops", Input).value == "3"
+            assert (
+                second.screen.query_one("#hopping-scope", Select).value == "room-only"
+            )
+            assert second.library_ids == {library_id}
+            second.library_ids.add("unavailable-library")
+            await pilot.press("f3")
+            await pilot.pause()
+            picker = second.screen.query_one(SelectionList)
+            assert "unavailable-library" in picker.selected
+            picker.deselect("unavailable-library")
+            await pilot.click("#apply-libraries")
+            await pilot.pause()
+            assert second.library_ids == {library_id}
+
+    asyncio.run(scenario())
+
+
+def test_invalid_saved_search_settings_use_defaults():
+    app = SearchApp(service=HoppingService(), clock=clock, startup_wait=no_hold)
+    app.restore_search_settings(
+        {
+            "scope": [],
+            "draft": {"max-hops": "-1", "min-stay": "", "max-results": "1001"},
+            "libraries": ["valid", 42],
+        }
+    )
+    assert app.hopping_scope == "city-hopping"
+    assert app.hopping_draft["max-hops"] == "1"
+    assert app.hopping_draft["min-stay"] == ""
+    assert app.hopping_draft["max-results"] == "100"
+    assert app.library_ids == set()

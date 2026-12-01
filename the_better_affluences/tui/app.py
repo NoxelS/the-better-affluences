@@ -502,6 +502,7 @@ class SearchScreen(Page):
         if isinstance(event.value, str):
             self.app.hopping_scope = event.value
             self.update_hopping_controls()
+            self.app.save_search_settings()
 
     def update_hopping_controls(self):
         disabled = self.app.hopping_scope == "off"
@@ -512,6 +513,7 @@ class SearchScreen(Page):
     def changed_hopping(self, event):
         if event.input.id in self.app.hopping_draft:
             self.app.hopping_draft[event.input.id] = event.value
+            self.app.save_search_settings()
 
     @on(Input.Submitted)
     def submit_hopping(self, event):
@@ -546,9 +548,13 @@ class SearchScreen(Page):
             for room in self.app.day_data.rooms
         }
 
+        for library_id in self.app.library_ids - libraries.keys():
+            libraries[library_id] = f"Unavailable library / {library_id}"
+
         def selected(value):
             if value is not None:
                 self.app.library_ids = value
+                self.app.save_search_settings()
                 self.query_one("#libraries", Button).label = self.library_label()
                 self.refresh_overview()
 
@@ -881,6 +887,9 @@ class SearchApp(App):
             "max-results": "100",
         }
         self.library_ids = set()
+        self.settings_ready = False
+        self.settings_pending = None
+        self.settings_task = None
         self.last_parameters = None
         self.result_key = None
         self.result_sort_count = False
@@ -930,11 +939,70 @@ class SearchApp(App):
             screen.query_one("#email-error", Static).update(
                 f"Could not load email: {exc}"
             )
+        try:
+            self.restore_search_settings(await self.service.load_search_settings())
+            self.settings_ready = True
+        except (OSError, sqlite3.Error) as exc:
+            screen.query_one("#email-error", Static).update(
+                f"Could not load search settings; changes will not be saved: {exc}"
+            )
         field = screen.query_one("#email", Input)
         field.value = email
         field.disabled = False
         screen.query_one("#start-rooms", Button).disabled = False
         field.focus()
+
+    def restore_search_settings(self, settings):
+        scope = settings.get("scope")
+        if isinstance(scope, str) and scope in {
+            "off",
+            "room-only",
+            "library-only",
+            "city-hopping",
+        }:
+            self.hopping_scope = scope
+        draft = settings.get("draft")
+        if isinstance(draft, dict):
+            for name in self.hopping_draft:
+                value = draft.get(name)
+                if not isinstance(value, str):
+                    continue
+                if name == "min-stay" and value == "":
+                    self.hopping_draft[name] = value
+                elif value.isascii() and value.isdigit():
+                    number = int(value)
+                    if (name not in {"min-stay", "max-results"} or number > 0) and (
+                        name != "max-results" or number <= 1000
+                    ):
+                        self.hopping_draft[name] = value
+        libraries = settings.get("libraries")
+        if isinstance(libraries, list) and all(
+            isinstance(item, str) for item in libraries
+        ):
+            self.library_ids = set(libraries)
+
+    def save_search_settings(self):
+        if not self.settings_ready:
+            return
+        self.settings_pending = {
+            "scope": self.hopping_scope,
+            "draft": dict(self.hopping_draft),
+            "libraries": sorted(self.library_ids),
+        }
+        if self.settings_task is None or self.settings_task.done():
+            self.settings_task = asyncio.create_task(self._flush_search_settings())
+
+    async def _flush_search_settings(self):
+        while self.settings_pending is not None:
+            settings, self.settings_pending = self.settings_pending, None
+            try:
+                await self.service.save_search_settings(settings)
+            except (OSError, sqlite3.Error) as exc:
+                self.notify(f"Could not save search settings: {exc}", severity="error")
+
+    async def on_unmount(self):
+        if self.settings_task is not None:
+            await self.settings_task
 
     @work(exclusive=True, group="email-save")
     async def submit_startup_email(self):
@@ -1115,9 +1183,6 @@ class SearchApp(App):
             self.duration = (
                 120 if 120 in durations else durations[0] if durations else 0
             )
-        self.library_ids.intersection_update(
-            str(room.library.id) for room in data.rooms
-        )
         self.switch_screen(SearchScreen())
         if self.rerun and self.last_parameters:
             self.rerun = False

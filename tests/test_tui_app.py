@@ -34,6 +34,12 @@ class Service:
     async def load_email(self):
         return "person@example.org"
 
+    async def load_search_settings(self):
+        return {}
+
+    async def save_search_settings(self, value):
+        pass
+
     async def save_email(self, value):
         self.email = value
 

@@ -120,20 +120,25 @@ class SearchService:
 
     async def book_itinerary(self, plan, email):
         statuses = await self.request_stays(
-            [BookingStay.from_match(stay) for stay in plan.stays], email
+            [BookingStay.from_match(stay) for stay in plan.stays],
+            [email] * len(plan.stays),
         )
         return [
             BookingOutcome(stay, status)
             for stay, status in zip(plan.stays, statuses, strict=True)
         ]
 
-    async def request_stays(self, stays: list[BookingStay], email: str) -> list[str]:
+    async def request_stays(
+        self, stays: list[BookingStay], emails: list[str]
+    ) -> list[str]:
         """Freshly validate every exact stay, then submit each once in order."""
         outcomes = [BookingOutcome(stay, "not submitted") for stay in stays]
-        await self._request_bookings(outcomes, email)
+        if len(emails) != len(stays):
+            raise ValueError("Provide one email per desk request")
+        await self._request_bookings(outcomes, emails)
         return [outcome.status for outcome in outcomes]
 
-    async def _request_bookings(self, outcomes, email):
+    async def _request_bookings(self, outcomes, emails):
         async with httpx.AsyncClient(
             headers={
                 "x-service-name": "website",
@@ -144,6 +149,7 @@ class SearchService:
             timeout=10.0,
         ) as client:
             base = "https://reservation.affluences.com"
+            snapshots = {}
             try:
                 for outcome in outcomes:
                     stay = outcome.stay
@@ -153,35 +159,35 @@ class SearchService:
                     if stay.start <= datetime.now(UTC):
                         outcome.status = "start time has passed"
                         return
-                    filters = await client.get(
-                        f"{base}/api/sites/{site}/types/{kind}/filters",
-                        params={"date": date},
-                    )
-                    filters.raise_for_status()
-                    available = await client.get(
-                        f"{base}/api/resources/{site}/available",
-                        params={"date": date, "type": kind},
-                    )
-                    available.raise_for_status()
-                    data = available.json()
-                    if not isinstance(data, list) or not all(
-                        isinstance(item, dict) for item in data
-                    ):
-                        raise ValueError("Invalid availability response")
-                    resource = next(
-                        (
-                            Desk.model_validate(item)
-                            for item in data
-                            if item.get("resource_id") == stay.desk_id
-                        ),
-                        None,
-                    )
+                    key = (site, kind, date)
+                    if key not in snapshots:
+                        filters = await client.get(
+                            f"{base}/api/sites/{site}/types/{kind}/filters",
+                            params={"date": date},
+                        )
+                        filters.raise_for_status()
+                        available = await client.get(
+                            f"{base}/api/resources/{site}/available",
+                            params={"date": date, "type": kind},
+                        )
+                        available.raise_for_status()
+                        data = available.json()
+                        if not isinstance(data, list) or not all(
+                            isinstance(item, dict) for item in data
+                        ):
+                            raise ValueError("Invalid availability response")
+                        snapshots[key] = (
+                            Filters.model_validate(filters.json()).durations,
+                            {item.get("resource_id"): item for item in data},
+                        )
+                    durations, desks = snapshots[key]
+                    raw_desk = desks.get(stay.desk_id)
+                    resource = Desk.model_validate(raw_desk) if raw_desk else None
                     duration = int((stay.end - stay.start).total_seconds() / 60)
                     if (
                         resource is None
                         or resource.resource_type != kind
-                        or duration
-                        not in Filters.model_validate(filters.json()).durations
+                        or duration not in durations
                         or not desk_matches(resource, stay.start, stay.end)
                     ):
                         outcome.status = "unavailable"
@@ -199,7 +205,7 @@ class SearchService:
             except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
                 outcome.status = f"preflight failed: {type(exc).__name__}"
                 return
-            for outcome in outcomes:
+            for outcome, email in zip(outcomes, emails, strict=True):
                 stay = outcome.stay
                 payload = {
                     "auth_type": None,

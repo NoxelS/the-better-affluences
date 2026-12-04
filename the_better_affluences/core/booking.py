@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, PositiveInt, model_validator
 
-from .search import Match
+from .search import Desk, Match
 
 ROME = ZoneInfo("Europe/Rome")
 
@@ -37,14 +37,15 @@ class BookingStay(BaseModel):
         return self
 
     @classmethod
-    def from_match(cls, stay: Match):
+    def from_match(cls, stay: Match, desk: Desk | None = None):
+        desk = stay.desks[0] if desk is None else desk
         return cls(
             library_id=stay.library.id,
             library=stay.library.primary_name,
             room_type=stay.room.resource_type,
             room=stay.room.localized_description,
-            desk_id=stay.desks[0].resource_id,
-            desk=stay.desks[0].resource_name,
+            desk_id=desk.resource_id,
+            desk=desk.resource_name,
             start=stay.start,
             end=stay.end,
         )

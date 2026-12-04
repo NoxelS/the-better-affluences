@@ -1,8 +1,14 @@
-"""Launch the terminal interface."""
+"""Launch the terminal interface or run a non-interactive command."""
 
 import argparse
+import asyncio
 import logging
+import sqlite3
 from pathlib import Path
+
+import httpx
+
+from . import headless
 
 
 def positive_int(value: str) -> int:
@@ -14,7 +20,7 @@ def positive_int(value: str) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Search Affluences rooms in the terminal."
+        description="Search availability and request Affluences bookings."
     )
     parser.add_argument(
         "--data-dir",
@@ -28,7 +34,22 @@ def main() -> None:
         default=8,
         help="Maximum simultaneous read requests (default: 8)",
     )
+    headless.add_commands(parser)
     args = parser.parse_args()
+    if args.command not in (None, "tui"):
+        from .tui.service import SearchService
+
+        try:
+            status = asyncio.run(
+                headless.run(
+                    args, SearchService(args.data_dir, concurrency=args.concurrency)
+                )
+            )
+        except (httpx.HTTPError, OSError, sqlite3.Error, ValueError, KeyError) as exc:
+            parser.exit(1, f"{args.command}: {exc}\n")
+        if status:
+            parser.exit(status)
+        return
 
     from textual.logging import TextualHandler
 

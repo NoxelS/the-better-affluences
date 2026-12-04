@@ -14,6 +14,7 @@ import httpx
 
 from ..core.api.async_client import AsyncAffluencesClient
 from ..core.availability_data import AvailabilitySnapshot, fetch_day
+from ..core.booking import BookingStay
 from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
 from ..core.search import Desk, Filters, Room, desk_matches, load_rooms, search_rooms
 from ..core.search_config import RoutingRules
@@ -118,8 +119,21 @@ class SearchService:
         self.routing = RoutingRules.load(self.data_dir / "search-routing.json")
 
     async def book_itinerary(self, plan, email):
-        """Revalidate every stay, then submit once per stay in order."""
-        outcomes = [BookingOutcome(stay, "not submitted") for stay in plan.stays]
+        statuses = await self.request_stays(
+            [BookingStay.from_match(stay) for stay in plan.stays], email
+        )
+        return [
+            BookingOutcome(stay, status)
+            for stay, status in zip(plan.stays, statuses, strict=True)
+        ]
+
+    async def request_stays(self, stays: list[BookingStay], email: str) -> list[str]:
+        """Freshly validate every exact stay, then submit each once in order."""
+        outcomes = [BookingOutcome(stay, "not submitted") for stay in stays]
+        await self._request_bookings(outcomes, email)
+        return [outcome.status for outcome in outcomes]
+
+    async def _request_bookings(self, outcomes, email):
         async with httpx.AsyncClient(
             headers={
                 "x-service-name": "website",
@@ -134,8 +148,11 @@ class SearchService:
                 for outcome in outcomes:
                     stay = outcome.stay
                     date = stay.start.date().isoformat()
-                    site = stay.library.id
-                    kind = stay.room.resource_type
+                    site = stay.library_id
+                    kind = stay.room_type
+                    if stay.start <= datetime.now(UTC):
+                        outcome.status = "start time has passed"
+                        return
                     filters = await client.get(
                         f"{base}/api/sites/{site}/types/{kind}/filters",
                         params={"date": date},
@@ -147,23 +164,28 @@ class SearchService:
                     )
                     available.raise_for_status()
                     data = available.json()
+                    if not isinstance(data, list) or not all(
+                        isinstance(item, dict) for item in data
+                    ):
+                        raise ValueError("Invalid availability response")
                     resource = next(
                         (
                             Desk.model_validate(item)
                             for item in data
-                            if item.get("resource_id") == stay.desks[0].resource_id
+                            if item.get("resource_id") == stay.desk_id
                         ),
                         None,
                     )
                     duration = int((stay.end - stay.start).total_seconds() / 60)
                     if (
                         resource is None
+                        or resource.resource_type != kind
                         or duration
                         not in Filters.model_validate(filters.json()).durations
                         or not desk_matches(resource, stay.start, stay.end)
                     ):
                         outcome.status = "unavailable"
-                        return outcomes
+                        return
                     extra = resource.model_extra or {}
                     if any(
                         value
@@ -173,10 +195,10 @@ class SearchService:
                         outcome.status = (
                             "requires additional information; use the website"
                         )
-                        return outcomes
+                        return
             except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
                 outcome.status = f"preflight failed: {type(exc).__name__}"
-                return outcomes
+                return
             for outcome in outcomes:
                 stay = outcome.stay
                 payload = {
@@ -193,7 +215,7 @@ class SearchService:
                 }
                 try:
                     response = await client.post(
-                        f"{base}/api/reserve/{stay.desks[0].resource_id}", json=payload
+                        f"{base}/api/reserve/{stay.desk_id}", json=payload
                     )
                     if response.status_code >= 500:
                         outcome.status = (
@@ -204,7 +226,9 @@ class SearchService:
                         outcome.status = f"rejected (HTTP {response.status_code})"
                         break
                     data = response.json()
-                    if data.get("success") == "reservation_confirm_request_send":
+                    if isinstance(data, dict) and (
+                        data.get("success") == "reservation_confirm_request_send"
+                    ):
                         outcome.status = "confirmation requested"
                     else:
                         outcome.status = (
@@ -214,7 +238,6 @@ class SearchService:
                 except (httpx.TransportError, ValueError, TypeError):
                     outcome.status = "unknown outcome; check your email before retrying"
                     break
-        return outcomes
 
     def _settings(self, email=None):
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -326,9 +349,9 @@ class SearchService:
     async def saved_static(self):
         return await asyncio.to_thread(load_rooms, self.data_dir / "static.sqlite3")
 
-    async def load_day(self, rooms, day, progress, *, force=False):
+    async def load_day(self, rooms, day, progress, *, force=False, save_snapshot=True):
         manifest = tuple(room.model_dump_json() for room in rooms)
-        key = (day, manifest)
+        key = (day, manifest, save_snapshot)
         existing = self.days.get(key)
         if not force and existing is not None and not existing.stale:
             self.days.move_to_end(key)
@@ -363,10 +386,15 @@ class SearchService:
             data = DayData(
                 day, rooms, records, client.fetched_at, client.expires_at, self.routing
             )
-        progress("Saving daily snapshot")
-        await asyncio.to_thread(
-            fetch_day, _RawDay(data), rooms, day, self.data_dir / "availability.sqlite3"
-        )
+        if save_snapshot:
+            progress("Saving daily snapshot")
+            await asyncio.to_thread(
+                fetch_day,
+                _RawDay(data),
+                rooms,
+                day,
+                self.data_dir / "availability.sqlite3",
+            )
         self.days[key] = data
         self.days.move_to_end(key)
         while len(self.days) > 3:

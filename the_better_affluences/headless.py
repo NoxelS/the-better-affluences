@@ -8,7 +8,7 @@ import re
 import sys
 from dataclasses import asdict
 from datetime import date, datetime
-from itertools import pairwise
+from itertools import chain, groupby, pairwise
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -62,6 +62,14 @@ def add_commands(parser):
     )
     search.add_argument("--duration", required=True, type=int, help="Minutes")
     search.add_argument(
+        "--people", type=int, default=1, help="Desks per stay (default: 1)"
+    )
+    search.add_argument(
+        "--adjacent",
+        action="store_true",
+        help="Require consecutive desk numbers in each stay",
+    )
+    search.add_argument(
         "--hopping-scope",
         choices=("off", "room-only", "library-only", "city-hopping"),
         default="city-hopping",
@@ -80,6 +88,17 @@ def add_commands(parser):
     )
     book.add_argument(
         "--plan-id", required=True, help="Exact plan ID from search output"
+    )
+    emails = book.add_mutually_exclusive_group()
+    emails.add_argument(
+        "--email",
+        action="append",
+        help="Participant email; repeat once per person in desk order",
+    )
+    emails.add_argument(
+        "--emails-file",
+        type=Path,
+        help="Read one email per line instead of passing --email",
     )
     book.add_argument(
         "--submit",
@@ -146,10 +165,15 @@ def _plan_id(stays):
 
 
 def _plan(itinerary):
-    stays = [BookingStay.from_match(stay) for stay in itinerary.stays]
+    stays = [
+        BookingStay.from_match(stay, desk)
+        for stay in itinerary.stays
+        for desk in stay.desks
+    ]
     return {
         "plan_id": _plan_id(stays),
         "hops": itinerary.hops,
+        "people": len(itinerary.stays[0].desks),
         "scope": itinerary.scope,
         "gap_minutes": itinerary.gap_minutes,
         "seated_minutes": itinerary.seated_minutes,
@@ -183,11 +207,25 @@ def _read_plan(source, plan_id):
     stays = STAYS.validate_python(candidates[0].get("stays"))
     if not stays or _plan_id(stays) != plan_id:
         raise ValueError("The plan ID does not match these exact stays")
-    if any(first.end > second.start for first, second in pairwise(stays)):
-        raise ValueError("Booking stays must be ordered and non-overlapping")
+    segments = [
+        list(group)
+        for _, group in groupby(stays, key=lambda stay: (stay.start, stay.end))
+    ]
+    if any(a[0].end > b[0].start for a, b in pairwise(segments)):
+        raise ValueError("Booking segments must be ordered and non-overlapping")
     if len({stay.start.date() for stay in stays}) != 1:
         raise ValueError("All stays must be on the same day")
-    return stays
+    size = len(segments[0])
+    if candidates[0].get("people", 1) != size or any(
+        len(segment) != size
+        or len({stay.desk_id for stay in segment}) != size
+        or len({(stay.library_id, stay.room_type) for stay in segment}) != 1
+        for segment in segments
+    ):
+        raise ValueError(
+            "Each segment needs the same number of distinct desks in one room"
+        )
+    return segments
 
 
 def _show(args, report, lines):
@@ -204,17 +242,41 @@ def _stay_line(stay):
     )
 
 
-async def _book(args, service):
-    stays = _read_plan(args.plan_file, args.plan_id)
-    statuses = ["not submitted"] * len(stays)
-    state = "preview"
-    if args.submit:
-        email = os.environ.get("AFFLUENCES_EMAIL") or await service.load_email()
-        if not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email):
+async def _emails(args, service, count):
+    if args.emails_file is not None:
+        emails = args.emails_file.read_text(encoding="utf-8").splitlines()
+    elif args.email is not None:
+        emails = args.email
+    elif count == 1:
+        emails = [os.environ.get("AFFLUENCES_EMAIL") or await service.load_email()]
+    else:
+        emails = []
+    if len(emails) != count:
+        raise ValueError(
+            f"Provide exactly {count} emails using --email or --emails-file"
+        )
+    emails = [email.strip() for email in emails]
+    if len({email.casefold() for email in emails}) != count:
+        raise ValueError("Provide a distinct email address for each person")
+    if not all(
+        re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email) for email in emails
+    ):
+        if count == 1 and args.email is None and args.emails_file is None:
             raise ValueError(
                 "Set AFFLUENCES_EMAIL or save a valid email address in the TUI"
             )
-        statuses = await service.request_stays(stays, email)
+        raise ValueError("Every participant needs a valid email address")
+    return emails
+
+
+async def _book(args, service):
+    segments = _read_plan(args.plan_file, args.plan_id)
+    stays = list(chain.from_iterable(segments))
+    statuses = ["not submitted"] * len(stays)
+    state = "preview"
+    if args.submit:
+        emails = await _emails(args, service, len(segments[0]))
+        statuses = await service.request_stays(stays, emails * len(segments))
         state = (
             "confirmation requested"
             if all(status == "confirmation requested" for status in statuses)
@@ -228,7 +290,12 @@ async def _book(args, service):
     ]
     _show(
         args,
-        {"plan_id": args.plan_id, "status": state, "stays": outcomes},
+        {
+            "plan_id": args.plan_id,
+            "status": state,
+            "people": len(segments[0]),
+            "stays": outcomes,
+        },
         [f"{args.plan_id}: {state}"]
         + [f"  {_stay_line(stay)}: {stay['status']}" for stay in outcomes],
     )
@@ -245,6 +312,8 @@ async def run(args, service):
 
     parameters = None
     if args.command == "search":
+        if args.people < 1:
+            raise ValueError("--people must be at least one")
         parameters = SearchParameters(
             start=datetime.fromisoformat(args.start),
             duration=args.duration,
@@ -326,14 +395,22 @@ async def run(args, service):
         return 0
 
     result = await asyncio.to_thread(
-        search_rooms, data, selected, parameters, routing=data.routing
+        search_rooms,
+        data,
+        selected,
+        parameters,
+        routing=data.routing,
+        group_size=args.people,
+        adjacent=args.adjacent,
     )
     plans = [_plan(item) for item in result.itineraries]
     failures = [item.model_dump(mode="json") for item in result.failures]
     lines = [source_note]
     for index, plan in enumerate(plans, 1):
         lines.append(
-            f"{index}. {plan['plan_id']} ({plan['hops']} hops, {plan['gap_minutes']} min gap)"
+            f"{index}. {plan['plan_id']} ({plan['people']} "
+            f"{'person' if plan['people'] == 1 else 'people'}, "
+            f"{plan['hops']} hops, {plan['gap_minutes']} min gap)"
         )
         lines.extend(f"   {_stay_line(stay)}" for stay in plan["stays"])
     if not plans:
@@ -349,6 +426,8 @@ async def run(args, service):
         {
             "start": parameters.start.astimezone(ROME).isoformat(),
             "duration_minutes": parameters.duration,
+            "people": args.people,
+            "adjacent": args.adjacent,
             "availability": availability,
             "plans": plans,
             "limited": result.limited,

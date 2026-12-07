@@ -2,7 +2,9 @@
 
 A Python CLI project for finding and booking rooms on Affluences in Padova.
 Includes a keyboard-first terminal interface and local availability search.
-Booking is not implemented yet.
+Booking is implemented: the terminal submits a confirmation request per stay
+after revalidating availability, and a headless tool service exposes the same
+logic over HTTP. See [docs/tool-service.md](docs/tool-service.md).
 
 ## Development
 

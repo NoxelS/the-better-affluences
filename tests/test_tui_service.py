@@ -263,3 +263,52 @@ def test_search_settings_round_trip_without_affecting_email(tmp_path):
         assert await service.load_email() == "person@example.org"
 
     asyncio.run(scenario())
+
+
+def stay_outcome(status, **kwargs):
+    from the_better_affluences.core.booking import StayOutcome
+
+    return StayOutcome(status=status, **kwargs)
+
+
+def test_booking_dialog_keeps_its_own_wording_for_each_contract_status(tmp_path):
+    """core.booking reports contract statuses; the dialog renders prose."""
+    from the_better_affluences.core.booking import (
+        REJECTED,
+        REQUIRES_ADDITIONAL_INFORMATION,
+        UNAVAILABLE,
+        UNKNOWN,
+    )
+    from the_better_affluences.tui.service import describe
+
+    assert (
+        describe(
+            stay_outcome(UNAVAILABLE, phase="preflight", error_type="ConnectError")
+        )
+        == "preflight failed: ConnectError"
+    )
+    assert describe(stay_outcome(UNAVAILABLE)) == "unavailable"
+    assert describe(stay_outcome(REQUIRES_ADDITIONAL_INFORMATION)) == (
+        "requires additional information; use the website"
+    )
+    assert describe(stay_outcome(REJECTED, status_code=400)) == "rejected (HTTP 400)"
+    assert describe(stay_outcome(UNKNOWN, status_code=503)) == (
+        "unknown outcome; check your email before retrying"
+    )
+    assert describe(stay_outcome(UNKNOWN)) == (
+        "unknown response; check your email before retrying"
+    )
+
+
+def test_a_requested_or_already_started_stay_keeps_its_dialog_wording():
+    """Success and a passed start time are prose, never the contract id."""
+    from the_better_affluences.core.booking import (
+        CONFIRMATION_REQUESTED,
+        NOT_SUBMITTED,
+        START_PASSED,
+    )
+    from the_better_affluences.tui.service import describe
+
+    assert describe(stay_outcome(CONFIRMATION_REQUESTED)) == "confirmation requested"
+    assert describe(stay_outcome(NOT_SUBMITTED)) == "not submitted"
+    assert describe(stay_outcome(START_PASSED)) == "start time has passed"

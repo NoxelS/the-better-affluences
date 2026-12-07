@@ -1,7 +1,11 @@
 # The Better Affluences
 
 A Python CLI project for finding and booking rooms on Affluences in Padova.
-Includes a keyboard-first terminal interface, a non-interactive CLI, and local availability search.
+Includes a keyboard-first terminal interface, a non-interactive CLI, and local
+availability search. Booking is implemented: the terminal and the CLI submit a
+confirmation request per stay after revalidating availability, and a headless
+tool service exposes the same logic over HTTP. See [the CLI guide](docs/cli.md)
+and [the tool service guide](docs/tool-service.md).
 
 ## Development
 

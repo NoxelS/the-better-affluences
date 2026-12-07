@@ -90,9 +90,9 @@ def validate_email(value: str) -> str:
     return value
 
 
-def summary_of(stay: booking.Stay) -> str:
+def summary_of(stay: booking.BookingStay) -> str:
     return (
-        f"{stay.library_name}, {stay.room_name}, {stay.desk_name}, "
+        f"{stay.library}, {stay.room}, {stay.desk}, "
         f"{stay.start:%Y-%m-%d %H:%M}-{stay.end:%H:%M}"
     )
 
@@ -430,16 +430,7 @@ def create_app(
                 candidates.append(
                     (
                         ref,
-                        booking.Stay(
-                            library_id=str(match.library.id),
-                            library_name=match.library.primary_name,
-                            room_name=match.room.localized_description,
-                            resource_type=match.room.resource_type,
-                            resource_id=desk.resource_id,
-                            desk_name=desk.resource_name,
-                            start=match.start,
-                            end=match.end,
-                        ),
+                        booking.BookingStay.from_match(match, desk),
                         {
                             "ref": ref,
                             "library_id": str(match.library.id),
@@ -505,9 +496,9 @@ def create_app(
             "plan_id": plan.plan_id,
             "email": plan.email,
             "summary": plan.summary,
-            "library_name": stay.library_name,
-            "room_name": stay.room_name,
-            "desk_name": stay.desk_name,
+            "library_name": stay.library,
+            "room_name": stay.room,
+            "desk_name": stay.desk,
             "start": clock(stay.start),
             "end": clock(stay.end),
             "expires_at": local(plan.expires_at),

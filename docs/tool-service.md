@@ -12,11 +12,15 @@ this page describes how to run it and why the safety rules are the way they are.
 | `core/booking.py` | Revalidate and submit reservations. No HTTP server, no UI. |
 | `service/app.py` | FastAPI application: the six endpoints of the contract. |
 | `service/plans.py` | Pending plans in memory, confirmed plans journaled in SQLite. |
-| `tui/service.py` | The terminal interface. It delegates booking to `core/booking.py`. |
+| `tui/service.py` | The terminal interface and the CLI service layer. It delegates booking to `core/booking.py`. |
 
 `core/booking.py` used to live inside `SearchService.book_itinerary`. It was
-extracted unchanged so that the tool service and the terminal share one
-implementation: a rule learned in one place cannot be forgotten in the other.
+extracted so that the tool service, the terminal and the non-interactive CLI
+share one implementation: a rule learned in one place cannot be forgotten in
+the other. Every caller books `BookingStay` values, one per desk, so a group
+plan and a single-desk plan travel the same path. The terminal and the CLI pass
+the current time, which reports a stay that has already started instead of
+submitting it; the service never does, because its contract has no such status.
 
 ## Running it locally
 

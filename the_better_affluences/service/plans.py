@@ -12,14 +12,14 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from ..core.booking import Stay
+from ..core.booking import BookingStay
 
 
 @dataclass(frozen=True)
 class Plan:
     plan_id: str
     email: str
-    stay: Stay
+    stay: BookingStay
     summary: str
     expires_at: datetime
 
@@ -101,10 +101,10 @@ class RefStore:
     def __init__(self, ttl: timedelta, limit: int = 512):
         self.ttl = ttl
         self.limit = limit
-        self._entries: dict[str, tuple[Stay, datetime]] = {}
+        self._entries: dict[str, tuple[BookingStay, datetime]] = {}
         self._lock = threading.Lock()
 
-    def put(self, ref: str, stay: Stay) -> None:
+    def put(self, ref: str, stay: BookingStay) -> None:
         expires = _now() + self.ttl
         with self._lock:
             self._expire()
@@ -112,7 +112,7 @@ class RefStore:
             while len(self._entries) > self.limit:
                 del self._entries[next(iter(self._entries))]
 
-    def get(self, ref: str) -> Stay | None:
+    def get(self, ref: str) -> BookingStay | None:
         with self._lock:
             self._expire()
             entry = self._entries.get(ref)

@@ -197,9 +197,14 @@ def search_rooms(
     *,
     on_checked: Callable[[], None] | None = None,
     routing: RoutingRules | None = None,
+    group_size: int = 1,
+    adjacent: bool = False,
 ) -> SearchResult:
+    from .grouping import group_desks
     from .hopping import prepare_room, solve
 
+    if group_size < 1:
+        raise ValueError("Group size must be at least one")
     result = SearchResult()
     catalogue = []
     for item in rooms:
@@ -237,11 +242,19 @@ def search_rooms(
                     if desk.resource_type != type_id:
                         raise ValueError("Unexpected reservation type in response")
                 prepared = prepare_room(item, filters, desks, parameters, routing)
-                catalogue.extend(prepared)
+                if group_size > 1:
+                    catalogue.extend(
+                        group_desks(
+                            prepared, group_size, adjacent, parameters.max_results
+                        )
+                    )
+                else:
+                    catalogue.extend(prepared)
                 matches = [
                     entry.desk
                     for entry in prepared
-                    if parameters.duration in entry.windows.get(0, ())
+                    if group_size == 1
+                    and parameters.duration in entry.windows.get(0, ())
                 ]
                 if matches:
                     result.matches.append(

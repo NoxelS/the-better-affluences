@@ -13,6 +13,7 @@ from pathlib import Path
 from ..core import booking
 from ..core.api.async_client import AsyncAffluencesClient
 from ..core.availability_data import AvailabilitySnapshot, fetch_day
+from ..core.booking import BookingStay
 from ..core.models import LibraryRecord, ReservationInfo, SiteSearchResponse
 from ..core.search import Desk, Filters, Room, load_rooms, search_rooms
 from ..core.search_config import RoutingRules
@@ -110,8 +111,12 @@ class BookingOutcome:
 
 def describe(outcome):
     """The wording the booking dialog has always shown, per contract status."""
+    if outcome.status == booking.CONFIRMATION_REQUESTED:
+        return "confirmation requested"
     if outcome.status == booking.NOT_SUBMITTED:
         return "not submitted"
+    if outcome.status == booking.START_PASSED:
+        return "start time has passed"
     if outcome.status == booking.UNAVAILABLE:
         if outcome.phase == booking.PREFLIGHT and outcome.error_type:
             return f"preflight failed: {outcome.error_type}"
@@ -137,13 +142,32 @@ class SearchService:
 
     async def book_itinerary(self, plan, email):
         """Revalidate every stay, then submit once per stay in order."""
-        outcomes = await booking.book_itinerary(
-            plan, transport=self.transport, email=email
+        statuses = await self.request_stays(
+            [BookingStay.from_match(stay) for stay in plan.stays],
+            [email] * len(plan.stays),
         )
         return [
-            BookingOutcome(stay, describe(outcome))
-            for stay, outcome in zip(plan.stays, outcomes, strict=True)
+            BookingOutcome(stay, status)
+            for stay, status in zip(plan.stays, statuses, strict=True)
         ]
+
+    async def request_stays(
+        self, stays: list[BookingStay], emails: list[str]
+    ) -> list[str]:
+        """Freshly validate every exact stay, then submit each once in order.
+
+        One address per stay, in stay order. The wording is the dialog's; the
+        contract vocabulary stays inside `core.booking`.
+        """
+        if len(emails) != len(stays):
+            raise ValueError("Provide one email per desk request")
+        outcomes = await booking.book_itinerary(
+            stays,
+            transport=self.transport,
+            email=emails,
+            now=datetime.now(UTC),
+        )
+        return [describe(outcome) for outcome in outcomes]
 
     def _settings(self, email=None):
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -255,9 +279,9 @@ class SearchService:
     async def saved_static(self):
         return await asyncio.to_thread(load_rooms, self.data_dir / "static.sqlite3")
 
-    async def load_day(self, rooms, day, progress, *, force=False):
+    async def load_day(self, rooms, day, progress, *, force=False, save_snapshot=True):
         manifest = tuple(room.model_dump_json() for room in rooms)
-        key = (day, manifest)
+        key = (day, manifest, save_snapshot)
         existing = self.days.get(key)
         if not force and existing is not None and not existing.stale:
             self.days.move_to_end(key)
@@ -292,10 +316,15 @@ class SearchService:
             data = DayData(
                 day, rooms, records, client.fetched_at, client.expires_at, self.routing
             )
-        progress("Saving daily snapshot")
-        await asyncio.to_thread(
-            fetch_day, _RawDay(data), rooms, day, self.data_dir / "availability.sqlite3"
-        )
+        if save_snapshot:
+            progress("Saving daily snapshot")
+            await asyncio.to_thread(
+                fetch_day,
+                _RawDay(data),
+                rooms,
+                day,
+                self.data_dir / "availability.sqlite3",
+            )
         self.days[key] = data
         self.days.move_to_end(key)
         while len(self.days) > 3:

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime
 
 import httpx
 import pytest
@@ -12,9 +13,10 @@ from the_better_affluences.core.booking import (
     NOT_SUBMITTED,
     REJECTED,
     REQUIRES_ADDITIONAL_INFORMATION,
+    ROME,
     UNAVAILABLE,
     UNKNOWN,
-    Stay,
+    BookingStay,
     book_itinerary,
     stays_from_plan,
 )
@@ -30,17 +32,17 @@ def itinerary():
     ).itineraries[0]
 
 
-def stay(resource_id, start, end, **extra):
-    return Stay(
+def stay(resource_id, start, end):
+    """One exact stay on `DAY`, written in Padova local time."""
+    return BookingStay(
         library_id=LIBRARY,
-        library_name="Library 1",
-        room_name="Study",
-        resource_type=10,
-        resource_id=resource_id,
-        desk_name=f"Seat {resource_id}",
-        start=f"{DAY}T{start}",
-        end=f"{DAY}T{end}",
-        **extra,
+        library="Library 1",
+        room="Study",
+        room_type=10,
+        desk_id=resource_id,
+        desk=f"Seat {resource_id}",
+        start=datetime.fromisoformat(f"{DAY}T{start}").replace(tzinfo=ROME),
+        end=datetime.fromisoformat(f"{DAY}T{end}").replace(tzinfo=ROME),
     )
 
 

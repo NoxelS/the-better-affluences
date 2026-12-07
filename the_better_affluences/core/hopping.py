@@ -25,10 +25,11 @@ SCOPES = ("off", "room-only", "library-only", "city-hopping")
 class AvailableDesk:
     room: Room
     desk: Desk
-    key: tuple[str, int, int]
+    key: tuple[str, int, int | tuple[int, ...]]
     physical_room: tuple[str, str] | None
     city: tuple[str, str, str] | None
     windows: dict[int, tuple[int, ...]]
+    companions: tuple[Desk, ...] = ()
 
 
 def _minute(hour):
@@ -425,7 +426,7 @@ def _itinerary(path, desks, p, movement):
         Match(
             library=desks[leg.desk].room.library,
             room=desks[leg.desk].room.room,
-            desks=[desks[leg.desk].desk],
+            desks=[desks[leg.desk].desk, *desks[leg.desk].companions],
             start=timestamp(leg.start, leg.desk),
             end=timestamp(leg.end, leg.desk),
         )

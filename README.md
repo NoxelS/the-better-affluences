@@ -1,10 +1,11 @@
 # The Better Affluences
 
 A Python CLI project for finding and booking rooms on Affluences in Padova.
-Includes a keyboard-first terminal interface and local availability search.
-Booking is implemented: the terminal submits a confirmation request per stay
-after revalidating availability, and a headless tool service exposes the same
-logic over HTTP. See [docs/tool-service.md](docs/tool-service.md).
+Includes a keyboard-first terminal interface, a non-interactive CLI, and local
+availability search. Booking is implemented: the terminal and the CLI submit a
+confirmation request per stay after revalidating availability, and a headless
+tool service exposes the same logic over HTTP. See [the CLI guide](docs/cli.md)
+and [the tool service guide](docs/tool-service.md).
 
 ## Development
 
@@ -16,6 +17,19 @@ uv run the-better-affluences --help
 uv run ruff check .
 uv run ruff format --check .
 ```
+
+## Search and book from the command line
+
+```sh
+uv run the-better-affluences search --start "${DAY}T09:00" --duration 120 \
+  --library "Beato Pellegrino" --format json > plans.json
+uv run the-better-affluences book --plan-file plans.json --plan-id "$PLAN_ID"
+```
+
+Set `DAY` to a future date and `PLAN_ID` to the chosen result. The second
+command previews only. Add `--submit` after reviewing the exact stays.
+See the [non-interactive CLI guide](docs/cli.md) for all commands, caching,
+exit codes, and the confirmation workflow.
 
 ## Terminal interface
 
@@ -53,7 +67,8 @@ Network loads use up to eight pooled read requests, retry transient failures,
 and reuse the existing cache. A failed fetch preserves the previous complete
 snapshot. The error screen can explicitly load saved data; its freshness is
 marked unknown. Ctrl+R bypasses cached responses for the selected date only.
-This interface does not submit reservations.
+Open a plan and use **Request bookings** followed by **Confirm requests**
+to recheck and request the listed stays. Affluences may require confirmation by email.
 
 Preview the packaged banner independently:
 

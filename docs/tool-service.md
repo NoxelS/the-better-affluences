@@ -50,9 +50,12 @@ docker build -t affluences-tools:local -f Containerfile .
 docker run -p 8080:8080 -v "$PWD/.data:/data" affluences-tools:local
 ```
 
-The image pins the base digest, runs as `1000:1000`, exposes 8080, and contains
-no package manager: dependencies are installed in a builder stage and copied in.
-`/data` is a volume so the confirmed-plan journal survives a restart.
+The image pins the base digest, runs as `1000:1000` and exposes 8080. No Python
+package is installed in the runtime stage: dependencies are installed in a
+builder stage and copied in as a prefix, and the base image's pip is removed.
+A pinned digest still lags Debian's security updates, so the runtime stage
+upgrades Debian point releases in place before that copy. `/data` is a volume so
+the confirmed-plan journal survives a restart.
 
 ## Safety rules
 

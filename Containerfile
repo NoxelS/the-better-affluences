@@ -20,9 +20,16 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     AFFLUENCES_DATA_DIR=/data
 WORKDIR /app
+# The pinned base digest lags Debian's security updates, so a build of unchanged
+# source can still ship a library trivy reports as vulnerable. Upgrade the
+# Debian-Security point releases in place and drop the lists. `upgrade` neither
+# removes a package nor installs a new one, so the runtime set is unchanged.
+RUN apt-get update \
+    && apt-get -y upgrade \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /install /usr/local
-# The runtime stage runs no package manager, so drop the one the base image
-# ships with rather than leaving a way to install more software.
+# The base image ships pip. Dependencies arrive from the builder as a prefix, so
+# drop it rather than leaving a way to install more Python software later.
 RUN rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.13 \
     /usr/local/lib/python3.13/ensurepip \
     /usr/local/lib/python3.13/site-packages/pip \

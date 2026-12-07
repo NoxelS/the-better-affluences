@@ -3,6 +3,14 @@ name: Tools image
 on:
   push:
     branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/tools-image.yml
+      - Containerfile
+      - service-requirements.txt
+      - the_better_affluences/__init__.py
+      - the_better_affluences/core/**
+      - the_better_affluences/service/**
   workflow_dispatch:
 
 permissions:
@@ -41,25 +49,60 @@ jobs:
           cache: false
       - name: Build and smoke-test both platforms
         run: |
+          # A freshly started container has an empty /data, so no static
+          # catalogue exists. The service must still boot, route and answer
+          # health, and the two endpoints that need the catalogue must answer a
+          # structured 503 rather than crash, hang, or leak an upstream message.
+          probe() {
+            local path="$1" want="$2" want_body="$3" file status
+            file="$(mktemp)"
+            if ! status="$(curl --silent --max-time 5 --output "$file" \
+                --write-out '%{http_code}' "http://127.0.0.1:8080$path")"; then
+              echo "::error::$path: the service never answered"
+              rm -f "$file"
+              return 1
+            fi
+            if [ "$status" != "$want" ]; then
+              echo "::error::$path answered HTTP $status, expected $want"
+              rm -f "$file"
+              return 1
+            fi
+            if [ "$want_body" != "-" ] && [ "$(cat "$file")" != "$want_body" ]; then
+              echo "::error::$path answered \"$(cat "$file")\", expected \"$want_body\""
+              rm -f "$file"
+              return 1
+            fi
+            rm -f "$file"
+          }
+
           for arch in amd64 arm64; do
             tag="$IMAGE:check-$arch"
             docker buildx build --load --provenance=false --sbom=false --platform "linux/$arch" \
               --build-arg "VCS_REF=$GITHUB_SHA" --file Containerfile --tag "$tag" .
-            # The service must answer health and serve the catalogue without
-            # touching the Affluences API.
             cid="$(docker run --detach --rm -p 127.0.0.1:8080:8080 "$tag")"
             trap 'docker stop --time 10 "$cid" >/dev/null 2>&1 || :' EXIT
+            up=0
             for _ in $(seq 1 30); do
-              curl --fail --silent --max-time 2 http://127.0.0.1:8080/readyz >/dev/null && break
+              if [ "$(curl --silent --max-time 2 --output /dev/null \
+                  --write-out '%{http_code}' http://127.0.0.1:8080/healthz)" = 200 ]; then
+                up=1
+                break
+              fi
               sleep 1
             done
-            curl --fail --silent --max-time 5 http://127.0.0.1:8080/healthz >/dev/null
-            curl --fail --silent --max-time 5 http://127.0.0.1:8080/v1/libraries >/dev/null
+            if [ "$up" != 1 ]; then
+              echo "::error::the container never answered /healthz"
+              exit 1
+            fi
+            probe /healthz 200 '{"status":"ok"}'
+            probe /readyz 503 '{"error":"Library catalogue is not loaded"}'
+            probe /v1/libraries 503 '{"error":"Library catalogue is not loaded"}'
             docker stop --time 10 "$cid" >/dev/null
             trivy image --image-src docker --scanners vuln --ignore-unfixed \
               --severity HIGH,CRITICAL --exit-code 1 "$tag"
           done
       - uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
+        if: github.ref == 'refs/heads/main'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

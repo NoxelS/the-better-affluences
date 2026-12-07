@@ -427,35 +427,41 @@ def create_app(
                 ref = (
                     f"{match.library.id}/{match.room.resource_type}/{desk.resource_id}"
                 )
-                service.refs.put(
-                    ref,
-                    booking.Stay(
-                        library_id=str(match.library.id),
-                        library_name=match.library.primary_name,
-                        room_name=match.room.localized_description,
-                        resource_type=match.room.resource_type,
-                        resource_id=desk.resource_id,
-                        desk_name=desk.resource_name,
-                        start=match.start,
-                        end=match.end,
-                    ),
-                )
                 candidates.append(
-                    {
-                        "ref": ref,
-                        "library_id": str(match.library.id),
-                        "library_name": match.library.primary_name,
-                        "room_type": match.room.resource_type,
-                        "room_name": match.room.localized_description,
-                        "resource_id": desk.resource_id,
-                        "desk_name": desk.resource_name,
-                        "start": clock(match.start),
-                        "end": clock(match.end),
-                    }
+                    (
+                        ref,
+                        booking.Stay(
+                            library_id=str(match.library.id),
+                            library_name=match.library.primary_name,
+                            room_name=match.room.localized_description,
+                            resource_type=match.room.resource_type,
+                            resource_id=desk.resource_id,
+                            desk_name=desk.resource_name,
+                            start=match.start,
+                            end=match.end,
+                        ),
+                        {
+                            "ref": ref,
+                            "library_id": str(match.library.id),
+                            "library_name": match.library.primary_name,
+                            "room_type": match.room.resource_type,
+                            "room_name": match.room.localized_description,
+                            "resource_id": desk.resource_id,
+                            "desk_name": desk.resource_name,
+                            "start": clock(match.start),
+                            "end": clock(match.end),
+                        },
+                    )
                 )
+        returned = candidates[: request.max_results]
+        # Store only the refs the client receives. The store is bounded, so
+        # keeping a ref for every match would let one large search evict its
+        # own best candidates and make them unproposeable.
+        for ref, stay, _ in returned:
+            service.refs.put(ref, stay)
         return {
             "fetched_at": local(loaded.fetched_at),
-            "candidates": candidates[: request.max_results],
+            "candidates": [body for _, _, body in returned],
             "failures": [
                 failure.model_dump() for failure in [*result.failures, *loaded.failures]
             ],

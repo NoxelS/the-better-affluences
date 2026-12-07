@@ -201,6 +201,21 @@ def test_search_is_bounded_by_max_results(service):
     assert body["truncated"] is True
 
 
+def test_a_search_larger_than_the_ref_store_still_leaves_its_refs_proposable(
+    service,
+):
+    # The ref store is bounded; a search matching more desks than it can hold
+    # must not evict the very refs it returns to the client.
+    affluences = Affluences(desks=[seat(number) for number in range(1, 601)])
+    with client_for(service, affluences) as client:
+        body = search(client, max_results=3).json()
+        assert body["truncated"] is True
+        planned = [
+            propose(client, candidate["ref"]) for candidate in body["candidates"]
+        ]
+    assert [response.status_code for response in planned] == [200, 200, 200]
+
+
 def test_search_defaults_to_no_hopping(service):
     affluences = Affluences()
     with client_for(service, affluences) as client:
